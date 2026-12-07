@@ -46,7 +46,7 @@ jobs:
             out: HODLmind-mac-apple-chip.dmg
           - key: mac-intel
             label: Mac app (Intel)
-            os: macos-latest
+            os: macos-15-intel   # GitHub's Intel Macs: a separate queue from the Apple-chip ones
             target: x86_64-apple-darwin
             bundles: app,dmg
             out: HODLmind-mac-intel.dmg
@@ -112,6 +112,9 @@ jobs:
 
       - name: First screen has one Sign in button
         run: python ours/app/welcome_signin.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Reconnect when the internet comes back
+        run: python ours/app/reconnect.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
 
       - name: Give this build its own version number
         run: |
