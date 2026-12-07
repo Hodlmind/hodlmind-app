@@ -107,6 +107,9 @@ jobs:
       - name: Mac sign-in kept in the app folder (no keychain popups after updates)
         run: python ours/app/mac_signin.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
 
+      - name: App sign-in through the website (Google or wallet)
+        run: python ours/app/app_signin.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
       - name: Give this build its own version number
         run: |
           python - <<'PY'
