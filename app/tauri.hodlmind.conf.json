@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "HODLmind",
+  "identifier": "org.hodlmind.notes",
+  "app": {
+    "windows": [
+      {
+        "title": "HODLmind",
+        "hiddenTitle": true,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 28
+        },
+        "width": 1200,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 480,
+        "dragDropEnabled": true,
+        "backgroundThrottling": "disabled",
+        "visible": false
+      }
+    ]
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "resources": {
+      "../../../../LICENSE": "licences/LICENSE.txt",
+      "../../../../NOTICE": "licences/NOTICE.txt",
+      "NOTICE-HODLmind.txt": "licences/NOTICE-HODLmind.txt"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://door.hodlmind.org/app/latest.json?target={{target}}&arch={{arch}}&current={{current_version}}"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVGN0ZCMUMxRjZBRDI5RjQKUldUMEthMzJ3YkYvN3crUjY2cTFldjIzbFRiRFMyaFdhUWI5QlBTMGsyTWZwNHpaMVVFdDAxWE8K"
+    },
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "hodlmind"
+        ]
+      }
+    }
+  }
+}

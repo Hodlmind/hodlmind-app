@@ -1,0 +1,388 @@
+name: Build the HODLmind app
+
+# Builds the HODLmind desktop app (Apple-chip Mac, Intel Mac, Windows, Linux) from the unchanged source of
+# the open-source notes app Baalda (Apache-2.0) at one fixed version, with the scripts in app/ run over it
+# to give it the HODLmind name, pictures and a few small fixes. The finished apps go to the app-builds
+# branch of this repository; HODLmind's server picks them up from there and signs the update files itself.
+# The Mac apps carry HODLmind's own (free, self-made) signature; its key is a GitHub secret.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - '.github/workflows/build-app.yml'
+
+concurrency:
+  group: build-app
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Baalda v0.1.113, the same version the notes server runs. Change all three together.
+  SOURCE_REPO: Hodlmind/baalda
+  SOURCE_COMMIT: f80b6b5a54d53289e42639998090e158a2f3877a
+  APP_VERSION: 0.1.113
+  VITE_SERVER_URL: https://notes.hodlmind.org
+  VITE_DEEP_LINK_SCHEME: hodlmind
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: mac-apple-chip
+            label: Mac app (Apple chip)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+            out: HODLmind-mac-apple-chip.dmg
+          - key: mac-intel
+            label: Mac app (Intel)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+            out: HODLmind-mac-intel.dmg
+          - key: windows
+            label: Windows app
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+            out: HODLmind-windows-setup.exe
+          - key: linux
+            label: Linux app
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage
+            out: HODLmind-linux.AppImage
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Get our files
+        uses: actions/checkout@v4
+        with:
+          path: ours
+
+      - name: Get the unchanged notes app source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ env.SOURCE_COMMIT }}
+          path: source
+
+      - name: Install what a Linux build needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev build-essential curl wget file patchelf
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Put our name and pictures on it
+        run: python ours/app/brand.py source ours/app 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Make the first screen simple (Get started, Open existing, Join a team)
+        run: python ours/app/first_screen.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: One sign-in story (sign-in name, no Sign up tab, no false confirmation warning)
+        run: python ours/app/signin_words.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Plan words (Usage tab, HODLmind, no Self-hosted)
+        run: python ours/app/plan_words.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: App tidy (Connection tab hidden, AI panel steps, Home in new vaults)
+        run: python ours/app/app_tidy.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Mac sign-in kept in the app folder (no keychain popups after updates)
+        run: python ours/app/mac_signin.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Give this build its own version number
+        run: |
+          python - <<'PY'
+          import json, os
+          p = "source/app/apps/desktop/src-tauri/tauri.hodlmind.conf.json"
+          c = json.load(open(p))
+          c["version"] = os.environ["APP_VERSION"] + "-hm." + str(int(os.environ["GITHUB_RUN_NUMBER"]) + 100)
+          json.dump(c, open(p, "w"), indent=2)
+          print("version", c["version"])
+          PY
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: source/app/package.json
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: source/app/pnpm-lock.yaml
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './source/app/apps/desktop/src-tauri -> target'
+          key: ${{ matrix.target }}
+
+      - name: Install dependencies
+        working-directory: source/app
+        run: pnpm install --frozen-lockfile 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Make the icon set from our logo
+        working-directory: source/app/apps/desktop
+        run: pnpm tauri icon "$GITHUB_WORKSPACE/ours/app/assets/icon-1024.png"
+
+      - name: Use our own Mac signature (keeps people signed in after an update)
+        # The key is HODLmind's own (free, not from Apple), kept in GitHub's locked secret storage as
+        # HODLMIND_MAC_SIGN ("password:base64 of the .p12"). With the same signature on every build,
+        # the Mac keychain treats each update as the same app, so the saved sign-in keeps working.
+        # Without the secret, or if anything here fails, the build goes on with the plain signature.
+        if: runner.os == 'macOS'
+        env:
+          HODLMIND_MAC_SIGN: ${{ secrets.HODLMIND_MAC_SIGN }}
+        run: |
+          exec > >(tee -a "$GITHUB_WORKSPACE/build-log.txt") 2>&1
+          set +e +o pipefail   # nothing here may stop the build
+          note() { echo "signature: $*"; echo "signature: $*" >> "$GITHUB_WORKSPACE/signature.txt"; }
+          if [ -z "${HODLMIND_MAC_SIGN:-}" ]; then note "no key in GitHub yet, so the plain signature is used as before"; exit 0; fi
+          W=$(mktemp -d)
+          KC="$RUNNER_TEMP/hodlmind-sign.keychain-db"
+          KP=$(openssl rand -hex 16)
+          printf '%s' "${HODLMIND_MAC_SIGN#*:}" | openssl base64 -d -A > "$W/sign.p12"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          if ! security import "$W/sign.p12" -P "${HODLMIND_MAC_SIGN%%:*}" -k "$KC" -T /usr/bin/codesign >/dev/null; then
+            note "PROBLEM: the key from GitHub could not be read, so the plain signature is used"; exit 0
+          fi
+          rm -f "$W/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          H=$(security find-certificate -c "HODLmind Mac signing" -Z "$KC" | awk '/SHA-1/{print $NF}' | head -1)
+          if [ -z "$H" ]; then note "PROBLEM: no HODLmind certificate in the key, so the plain signature is used"; exit 0; fi
+          cp /usr/bin/true "$W/try"
+          if ! codesign --force -s "$H" "$W/try" 2>"$W/err"; then
+            echo "first try: $(cat "$W/err")"
+            security find-certificate -c "HODLmind Mac signing" -p "$KC" > "$W/cert.pem"
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$W/cert.pem" || true
+            if ! codesign --force -s "$H" "$W/try"; then note "PROBLEM: codesign would not use the key, so the plain signature is used"; exit 0; fi
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$H" >> "$GITHUB_ENV"
+          note "HODLmind Mac signing is used (fingerprint $H)"
+
+      - name: Build
+        working-directory: source/app/apps/desktop
+        env:
+          NO_STRIP: ${{ runner.os == 'Linux' && 'true' || '' }}
+          APPIMAGE_EXTRACT_AND_RUN: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: pnpm tauri build --target ${{ matrix.target }} --config src-tauri/tauri.hodlmind.conf.json --bundles ${{ matrix.bundles }} 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Leave out the old graphics libraries (Linux)
+        # The AppImage carried its own libepoxy and Wayland libraries from the build machine. On newer
+        # Linux (Arch, Omarchy, Mesa 26) they make the window's drawing process abort with an EGL error.
+        # Every desktop that can run this app already has these libraries, so the app uses the
+        # computer's own. Proven on Jesse's MacBook with Omarchy, Dec 5, 2026. The AppImage is opened
+        # and packed again with the standard squashfs tools; it is never run here.
+        if: runner.os == 'Linux'
+        run: |
+          exec > >(tee "$GITHUB_WORKSPACE/linux-repack.log") 2>&1
+          sudo apt-get install -y squashfs-tools >/dev/null
+          set -euo pipefail
+          A=$(ls "$GITHUB_WORKSPACE"/source/app/apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage | head -1)
+          echo "the AppImage: $(basename "$A"), $(stat -c %s "$A") bytes"
+          OFF=$(python3 - "$A" <<'PY'
+          import struct, sys
+          d = open(sys.argv[1], "rb").read(64)
+          assert d[:4] == b"\x7fELF" and d[4] == 2, "not a 64-bit ELF"
+          shoff, = struct.unpack_from("<Q", d, 0x28); shentsize, shnum = struct.unpack_from("<HH", d, 0x3A)
+          off = shoff + shentsize * shnum
+          with open(sys.argv[1], "rb") as f:
+              f.seek(off); assert f.read(4) == b"hsqs", "no squashfs where the runtime ends"
+          print(off)
+          PY
+          )
+          COMP=$(unsquashfs -s -o "$OFF" "$A" | sed -n 's/^Compression //p' | head -1)
+          echo "runtime ends at $OFF; compression $COMP"
+          W=$(mktemp -d); cd "$W"
+          unsquashfs -q -n -o "$OFF" -d squashfs-root "$A" >/dev/null
+          gone=$(find squashfs-root/usr/lib -maxdepth 2 \( -name 'libepoxy.so*' -o -name 'libwayland-client.so*' -o -name 'libwayland-cursor.so*' -o -name 'libwayland-egl.so*' -o -name 'libwayland-server.so*' \) -print -delete)
+          echo "left out:"; echo "$gone"
+          [ -n "$gone" ] || { echo "none of those libraries were in the app; the build has changed, so stop and look"; exit 1; }
+          head -c "$OFF" "$A" > runtime
+          mksquashfs squashfs-root fs.sqfs -root-owned -noappend -comp "$COMP" -quiet >/dev/null
+          cat runtime fs.sqfs > repacked.AppImage; chmod +x repacked.AppImage
+          unsquashfs -q -n -o "$OFF" -d check repacked.AppImage >/dev/null
+          test -e check/AppRun && test -e check/usr/bin/desktop
+          test -z "$(find check/usr/lib -maxdepth 2 \( -name 'libepoxy.so*' -o -name 'libwayland-*.so*' \))"
+          cmp -n "$OFF" "$A" repacked.AppImage
+          cp repacked.AppImage "$A"; chmod +x "$A"
+          echo "repacked: $(stat -c %s "$A") bytes; the five libraries are gone; the rest is unchanged"
+
+      - name: Keep the Linux packing log
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-linux-log
+          path: linux-repack.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Check the Mac result carries our name and not theirs
+        if: runner.os == 'macOS'
+        working-directory: source/app/apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle
+        run: |
+          set -euo pipefail
+          ls -la macos dmg
+          test -d macos/HODLmind.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' macos/HODLmind.app/Contents/Info.plist)" = "org.hodlmind.notes"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/HODLmind.app/Contents/Info.plist)" = "$APP_VERSION-hm.$((GITHUB_RUN_NUMBER + 100))"
+          codesign -dv macos/HODLmind.app 2>&1 | head -5 || true
+          { cat "$GITHUB_WORKSPACE/signature.txt" 2>/dev/null
+            codesign -dv macos/HODLmind.app 2>&1 | grep -E '^(Authority|Signature)' | sed 's/^/signature: app says /'
+            codesign -d -r- macos/HODLmind.app 2>&1 | grep designated | sed 's/^/signature: app says /'
+          } | tee -a "$GITHUB_WORKSPACE/build-log.txt" || true
+
+      - name: Collect the finished app
+        run: |
+          set -euo pipefail
+          B="source/app/apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          mkdir -p handover
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ls -la "$B/nsis"
+            cp "$B"/nsis/*-setup.exe "handover/${{ matrix.out }}"
+          elif [ "${{ runner.os }}" = "Linux" ]; then
+            ls -la "$B/appimage"
+            cp "$B"/appimage/*.AppImage "handover/${{ matrix.out }}"
+          else
+            cp "$B"/dmg/*.dmg "handover/${{ matrix.out }}"
+            # the same app packed for the in-app updater: one folder, HODLmind.app, no Mac extras
+            COPYFILE_DISABLE=1 tar -czf "handover/$(basename "${{ matrix.out }}" .dmg).app.tar.gz" -C "$B/macos" HODLmind.app
+            tar -tzf "handover/$(basename "${{ matrix.out }}" .dmg).app.tar.gz" | head -3
+          fi
+          ls -la handover
+          echo "### ${{ matrix.label }} built: ${{ matrix.out }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the app with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.key }}
+          path: handover/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write this build's log
+        if: always()
+        run: |
+          mkdir -p buildlog
+          { echo "== ${{ matrix.label }}: ${{ job.status }}"; tail -n 300 build-log.txt 2>/dev/null || echo "(no log)"; } > "buildlog/log-${{ matrix.key }}.txt"
+
+      - name: Keep this build's log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ matrix.key }}
+          path: buildlog/*
+          if-no-files-found: ignore
+          retention-days: 30
+
+  handover:
+    name: Hand the apps to our own server
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # only to replace the app-builds branch
+    steps:
+      - name: Fetch what was built
+        uses: actions/download-artifact@v4
+        with:
+          pattern: app-*
+          path: out
+          merge-multiple: true
+
+      - name: Replace the app-builds branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          ls -la
+          python3 - <<'PY'
+          import hashlib, json, os, datetime
+          names = ["HODLmind-mac-apple-chip.dmg", "HODLmind-mac-intel.dmg", "HODLmind-windows-setup.exe", "HODLmind-linux.AppImage",
+                   "HODLmind-mac-apple-chip.app.tar.gz", "HODLmind-mac-intel.app.tar.gz"]
+          V = os.environ["APP_VERSION"] + "-hm." + str(int(os.environ["GITHUB_RUN_NUMBER"]) + 100)
+          files = []
+          for n in names:
+              if os.path.isfile(n):
+                  data = open(n, "rb").read()
+                  entry = {"file": n, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "version": V}
+                  if len(data) > 90 * 1024 * 1024:   # GitHub refuses files over 100 MB: a large app goes over in pieces
+                      size = 80 * 1024 * 1024
+                      entry["parts"] = []
+                      for i in range(0, len(data), size):
+                          part = "%s.part%02d" % (n, i // size + 1)
+                          open(part, "wb").write(data[i:i + size])
+                          entry["parts"].append(part)
+                      os.remove(n)
+                      print("in pieces:", n, entry["parts"])
+                  files.append(entry)
+          if not files:
+              raise SystemExit("nothing was built, so nothing is handed over")
+          info = {"version": V, "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "commit": os.environ["GITHUB_SHA"], "files": files}
+          first = next((f for f in files if f["file"] == names[0]), None)
+          if first:   # the first format, for a server that has not been updated yet
+              info.update({"file": first["file"], "bytes": first["bytes"], "sha256": first["sha256"]})
+          json.dump(info, open("info.json", "w"), indent=1)
+          print(json.dumps(info, indent=1))
+          PY
+          git init -q -b app-builds
+          git add -A
+          git -c user.name="HODLmind" -c user.email="build@hodlmind.org" commit -q -m "App builds from ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" app-builds
+          {
+            echo "### Handed over on the app-builds branch"
+            ls | grep -v info.json | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Whatever happened above, the logs of every computer type go to the app-build-logs branch, so our
+      # server can read why a build failed (GitHub's own log pages need a sign-in the server does not have).
+      - name: Fetch the build logs
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: log-*
+          path: buildlogs
+          merge-multiple: true
+
+      - name: Hand over the build logs
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p buildlogs && cd buildlogs
+          echo "run ${GITHUB_RUN_NUMBER}, commit ${GITHUB_SHA}, builds: ${{ needs.build.result }}, $(date -u +%Y-%m-%dT%H:%M:%SZ)" > summary.txt
+          git init -q -b app-build-logs
+          git add -A
+          git -c user.name="HODLmind" -c user.email="build@hodlmind.org" commit -q -m "Build logs from run ${GITHUB_RUN_NUMBER}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" app-build-logs

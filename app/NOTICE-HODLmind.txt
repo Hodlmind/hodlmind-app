@@ -1,0 +1,13 @@
+HODLmind notes app
+
+This app is a modified version of Baalda, an open-source notes app.
+Baalda is Copyright 2026 Baalda and the Baalda contributors, and is licensed
+under the Apache License, Version 2.0. The full licence text and Baalda's own
+notice are in the files LICENSE.txt and NOTICE.txt next to this one.
+
+What was changed: the name and pictures people see, the identifier of the app,
+where the app keeps its sign-in on the computer, the server it connects to by
+default, and where it looks for updates.
+
+This is not the official Baalda app and it is not endorsed by or affiliated
+with the Baalda project. "Baalda" is a trademark of the Baalda project.
