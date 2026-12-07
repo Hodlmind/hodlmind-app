@@ -40,7 +40,7 @@ jobs:
         include:
           - key: mac-apple-chip
             label: Mac app (Apple chip)
-            os: macos-latest
+            os: macos-15-intel   # GitHub's Apple-chip Macs kept dropping this job (Dec 7, 2026); Intel Macs build for Apple chips too
             target: aarch64-apple-darwin
             bundles: app,dmg
             out: HODLmind-mac-apple-chip.dmg
