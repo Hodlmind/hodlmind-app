@@ -122,6 +122,9 @@ jobs:
       - name: Every vault gets the HODLmind Home; shared vaults show people and changes
         run: python ours/app/vault_home.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
 
+      - name: Home ideas change daily; unedited Home pages update themselves
+        run: python ours/app/home_ideas.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
       - name: Give this build its own version number
         run: |
           python - <<'PY'

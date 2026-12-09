@@ -159,6 +159,9 @@ export const hodlmindNoteCreated: { current: Record<string, { by: string | null;
 '''),
 ])
 # 3. the sidebar's Home adds it
+# (app_tidy.py may have changed openHome's second argument; keep whichever is there)
+_hn = (root / "components" / "HomeNavigation.tsx").read_text(encoding="utf-8")
+FULL = "false" if "void st.openHome(true, false).catch(onError); else requestNewDashboard" in _hn else "true"
 patch("components/HomeNavigation.tsx", [
     ('import "./HomeNavigation.css";\n', 'import "./HomeNavigation.css";\nimport { ensureHodlmindHome } from "../lib/hodlmindHome";\n'),
     ('''    document.addEventListener("pointerdown", dismissOutside);
@@ -176,7 +179,7 @@ patch("components/HomeNavigation.tsx", [
     return () => window.clearTimeout(timer);
   }, [hasHome, st.vault?.path, orgId, appearanceKnown, st.members.length, st.vaultSyncStatus, st.tree === null]);
 '''),
-    ('onClick={() => { if (home) void st.openHome(true, true).catch(onError); else requestNewDashboard(undefined, { setAsHome: true }); }}>',
-     'onClick={() => { if (home) void st.openHome(true, true).catch(onError); else void ensureHodlmindHome(true).then((ok) => { if (ok) return useStore.getState().openHome(true, true); requestNewDashboard(undefined, { setAsHome: true }); }).catch(onError); }}>'),
+    ('onClick={() => { if (home) void st.openHome(true, ' + FULL + ').catch(onError); else requestNewDashboard(undefined, { setAsHome: true }); }}>',
+     'onClick={() => { if (home) void st.openHome(true, ' + FULL + ').catch(onError); else void ensureHodlmindHome(true).then((ok) => { if (ok) return useStore.getState().openHome(true, ' + FULL + '); requestNewDashboard(undefined, { setAsHome: true }); }).catch(onError); }}>'),
 ])
 print("vault_home.py: every vault gets the HODLmind Home; shared vaults show people and who changed what")
