@@ -1,0 +1,50 @@
+{
+ "version": "0.1.113-hm.108",
+ "built": "2026-12-09T19:53:38Z",
+ "commit": "5dec753a8c59d3c5fa3bb0bbff164ce23e6984d4",
+ "files": [
+  {
+   "file": "HODLmind-mac-apple-chip.dmg",
+   "bytes": 34175959,
+   "sha256": "8d0e24ff236d910aeb481897307fc1c05432427c3dc47314f394624f23c3c94e",
+   "version": "0.1.113-hm.108"
+  },
+  {
+   "file": "HODLmind-mac-intel.dmg",
+   "bytes": 34864459,
+   "sha256": "43be4daa26f22eff59204ab434374dabade2dbdf7127471ad745599f1ac04fc8",
+   "version": "0.1.113-hm.108"
+  },
+  {
+   "file": "HODLmind-windows-setup.exe",
+   "bytes": 33139217,
+   "sha256": "8bf7f9691e0b7bf7d25be3af9fe6f6101de12427efcb9edd231d685d5e1b4981",
+   "version": "0.1.113-hm.108"
+  },
+  {
+   "file": "HODLmind-linux.AppImage",
+   "bytes": 110836216,
+   "sha256": "6efd2237b27696a806c5dfe4ce86eab3b6ef2ec8b112a36d590f66a52c5195bc",
+   "version": "0.1.113-hm.108",
+   "parts": [
+    "HODLmind-linux.AppImage.part01",
+    "HODLmind-linux.AppImage.part02"
+   ]
+  },
+  {
+   "file": "HODLmind-mac-apple-chip.app.tar.gz",
+   "bytes": 34091337,
+   "sha256": "89a93bc551e2dd1c4b0248875f5b8c677bbda404739c65462178cd7435b07022",
+   "version": "0.1.113-hm.108"
+  },
+  {
+   "file": "HODLmind-mac-intel.app.tar.gz",
+   "bytes": 34754624,
+   "sha256": "1590371df231b6b7ff1300181e42c68d3e184bbc244a1b8a7aa7d724ddaf725c",
+   "version": "0.1.113-hm.108"
+  }
+ ],
+ "file": "HODLmind-mac-apple-chip.dmg",
+ "bytes": 34175959,
+ "sha256": "8d0e24ff236d910aeb481897307fc1c05432427c3dc47314f394624f23c3c94e"
+}

@@ -1,0 +1,9 @@
+the AppImage: HODLmind_0.1.113-hm.108_amd64.AppImage, 111114744 bytes
+runtime ends at 944632; compression zstd
+left out:
+squashfs-root/usr/lib/libepoxy.so.0
+squashfs-root/usr/lib/libwayland-client.so.0
+squashfs-root/usr/lib/libwayland-server.so.0
+squashfs-root/usr/lib/libwayland-cursor.so.0
+squashfs-root/usr/lib/libwayland-egl.so.1
+repacked: 110836216 bytes; the five libraries are gone; the rest is unchanged
