@@ -119,6 +119,9 @@ jobs:
       - name: No flash of the old choices after signing in
         run: python ours/app/picker_landing.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
 
+      - name: Every vault gets the HODLmind Home; shared vaults show people and changes
+        run: python ours/app/vault_home.py source 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
       - name: Give this build its own version number
         run: |
           python - <<'PY'
