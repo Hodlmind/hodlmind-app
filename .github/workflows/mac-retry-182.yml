@@ -1,0 +1,89 @@
+name: Retry unassigned Mac builds for run 11
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mac-retry-182.yml']
+  schedule:
+    - cron: '43 */3 * * *'
+permissions:
+  actions: write
+  checks: read
+  contents: read
+concurrency:
+  group: retry-unassigned-macs-182
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'Hodlmind/hodlmind-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check run 11 and retry only Mac capacity cancellations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          """Retry only hosted Mac capacity cancellations in the approved Mac-only run."""
+          import datetime, json, subprocess
+
+          ROOT = 'repos/Hodlmind/hodlmind-app/actions'
+          RUN = ROOT + '/runs/49639681121'
+          SHA = '76e457dbccdfac95b07b11152404171349c04577'
+          TARGETS = {'Mac app (Intel)', 'Mac app (Apple chip)'}
+          HANDOFF = 'Hand the apps to our own server'
+          SELF = ROOT + '/workflows/mac-retry-182.yml/disable'
+
+          def api(path, method='GET'):
+              output = subprocess.check_output(['gh','api','--method',method,path],timeout=40)
+              return json.loads(output) if method == 'GET' else None
+
+          def stop(reason):
+              print('Stopping automatic retries.', reason, flush=True)
+              api(SELF, 'PUT')
+
+          def main():
+              run = api(RUN)
+              if run['head_sha'] != SHA or run['path'] != '.github/workflows/build-app.yml' or run['head_branch'] != 'main':
+                  return stop('Release mismatch.')
+              if run['status'] != 'completed':
+                  return print('Already queued or running.')
+              if run['conclusion'] == 'success':
+                  return stop('Both Macs and handoff completed.')
+              latest = api(ROOT + '/workflows/build-app.yml/runs?per_page=1&branch=main')['workflow_runs']
+              if not latest or latest[0]['id'] != run['id']:
+                  return stop('Newer release or unexpected run.')
+              if run['conclusion'] != 'failure':
+                  return stop('Run was stopped or needs review.')
+              now = datetime.datetime.now(datetime.timezone.utc)
+              def age(key):
+                  return now - datetime.datetime.fromisoformat(run[key].replace('Z','+00:00'))
+              if age('created_at') >= datetime.timedelta(days=30):
+                  return stop('GitHub rerun window expired.')
+              jobs = api(RUN + '/jobs?filter=latest')['jobs']
+              if len(jobs) != 3 or {j['name'] for j in jobs} != TARGETS | {HANDOFF}:
+                  return stop('Unexpected job list.')
+              retry = []
+              for job in jobs:
+                  if job['head_sha'] != SHA or job['run_id'] != run['id'] or job['status'] != 'completed':
+                      return stop('Unexpected job state.')
+                  if job['name'] == HANDOFF or job['conclusion'] == 'success':
+                      continue
+                  if job['conclusion'] != 'cancelled' or job.get('runner_id') or job.get('runner_name') or job.get('steps'):
+                      return stop('A Mac job actually started or needs review.')
+                  annotations = api('repos/Hodlmind/hodlmind-app/check-runs/' + str(job['id']) + '/annotations')
+                  if not any('job was not acquired by runner of type hosted' in a['message'].lower() for a in annotations):
+                      return stop('No confirmed hosted runner shortage.')
+                  retry.append(job['id'])
+              if not retry:
+                  return stop('No missing Mac hosts. Review the handoff.')
+              if age('updated_at') < datetime.timedelta(minutes=25):
+                  return print('Recent attempt. Waiting for next scheduled check.')
+              current = api(RUN)
+              if current['status'] != 'completed' or current['run_attempt'] != run['run_attempt']:
+                  return print('Another retry already requested.')
+              path = RUN + '/rerun' if len(retry)==2 else ROOT + '/jobs/' + str(retry[0]) + '/rerun'
+              print('Retrying', len(retry), 'unassigned Mac job(s) and their handoff.', flush=True)
+              api(path, 'POST')
+
+          if __name__ == '__main__':
+              main()
