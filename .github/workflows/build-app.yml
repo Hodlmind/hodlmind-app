@@ -34,34 +34,23 @@ jobs:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # Recovery build for both Macs. The next standard release regenerates the full matrix.
     strategy:
       fail-fast: false
       matrix:
         include:
           - key: mac-apple-chip
             label: Mac app (Apple chip)
-            os: macos-15-intel   # GitHub's Apple-chip Macs kept dropping this job (Dec 7, 2026); Intel Macs build for Apple chips too
+            os: macos-26
             target: aarch64-apple-darwin
             bundles: app,dmg
             out: HODLmind-mac-apple-chip.dmg
           - key: mac-intel
             label: Mac app (Intel)
-            os: macos-15-intel   # GitHub's Intel Macs: a separate queue from the Apple-chip ones
+            os: macos-26-intel
             target: x86_64-apple-darwin
             bundles: app,dmg
             out: HODLmind-mac-intel.dmg
-          - key: windows
-            label: Windows app
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-            out: HODLmind-windows-setup.exe
-          - key: linux
-            label: Linux app
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            bundles: appimage
-            out: HODLmind-linux.AppImage
     defaults:
       run:
         shell: bash
@@ -269,6 +258,13 @@ jobs:
           set -euo pipefail
           ls -la macos dmg
           test -d macos/HODLmind.app
+          case "${{ matrix.target }}" in
+            aarch64-apple-darwin) arch=arm64 ;;
+            x86_64-apple-darwin) arch=x86_64 ;;
+            *) exit 1 ;;
+          esac
+          bin=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" macos/HODLmind.app/Contents/Info.plist)
+          lipo "macos/HODLmind.app/Contents/MacOS/$bin" -verify_arch "$arch"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' macos/HODLmind.app/Contents/Info.plist)" = "org.hodlmind.notes"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/HODLmind.app/Contents/Info.plist)" = "$APP_VERSION-hm.$((GITHUB_RUN_NUMBER + 100))"
           codesign -dv macos/HODLmind.app 2>&1 | head -5 || true
@@ -292,7 +288,7 @@ jobs:
             cp "$B"/dmg/*.dmg "handover/${{ matrix.out }}"
             # the same app packed for the in-app updater: one folder, HODLmind.app, no Mac extras
             COPYFILE_DISABLE=1 tar -czf "handover/$(basename "${{ matrix.out }}" .dmg).app.tar.gz" -C "$B/macos" HODLmind.app
-            tar -tzf "handover/$(basename "${{ matrix.out }}" .dmg).app.tar.gz" | head -3
+            tar -tzf "handover/$(basename "${{ matrix.out }}" .dmg).app.tar.gz" | sed -n '1,3p'
           fi
           ls -la handover
           echo "### ${{ matrix.label }} built: ${{ matrix.out }}" >> "$GITHUB_STEP_SUMMARY"
