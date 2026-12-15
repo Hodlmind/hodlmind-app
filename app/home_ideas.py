@@ -153,3 +153,1166 @@ if t.count("function hodlmindHome(): string {") != 1:
 t = t.replace("function hodlmindHome(): string {", "/** The earlier starter Home (kept for reference). */\nexport function hodlmindHomeEarlier(): string {")
 p.write_text(t, encoding="utf-8", newline="\n")
 print("home_ideas.py: the Home ideas card changes daily from your notes; unedited Home pages update themselves")
+
+# Step 180. Apply the reviewed desktop batch after Home v4, in the same workflow.
+# Line ranges refer to the pinned, branded source. Verify inputs and outputs
+# before writing anything. Normalize checkout line endings on Windows.
+from hashlib import sha256
+
+def apply_desktop_180(src, changes):
+    ready = {}
+    for name, (expected, result, changeset) in changes.items():
+        target = src / name
+        if target.is_symlink() or not target.resolve().is_relative_to(src.resolve()):
+            stop("Unexpected desktop path: " + name)
+        prior = target.read_text(encoding="utf-8") if target.exists() else None
+        actual = None if prior is None else sha256(prior.encode()).hexdigest()
+        if actual != expected:
+            stop("Review source before applying desktop batch: " + name)
+        lines = (prior or "").splitlines(keepends=True)
+        for start, end, value in reversed(changeset):
+            lines[start:end] = [value]
+        data = "".join(lines).encode()
+        if sha256(data).hexdigest() != result:
+            stop("Desktop output mismatch: " + name)
+        ready[target] = data
+    for target, data in ready.items():
+        target.write_bytes(data)
+    print("Desktop 180 verified: My Vault, Getting Started, Help and vault membership.")
+
+apply_desktop_180(root, {'App.tsx': ('8dc20ccde099d63a02f48badb72c60d9c77a125bb98eeb93e4fe0e68ef786258',
+             'c7ec276c018254b99bca7c6a5bb235ca94974c0713afe5d8fbc1de1a636fa179',
+             [(91, 91, 'import { HelpButton, HelpPanel, WelcomeGuide } from "./components/HodlHelp";\n'),
+              (1207, 1207, '  const [helpOpen,setHelpOpen] = useState(false);\n'),
+              (1844, 1844, '          <HelpButton open={()=>setHelpOpen(true)}/>\n'),
+              (1885,
+               1885,
+               '              {effectiveSidebarHidden && <HelpButton compact open={()=>setHelpOpen(true)}/>}\n'),
+              (1976,
+               1976,
+               '          {currentHomePath && <WelcomeGuide/>}\n'
+               '          {helpOpen && <HelpPanel close={()=>setHelpOpen(false)}/>}\n')]),
+ '__tests__/homeNavigation.test.ts': ('22b7c4a17289b5dceff0363170d4b7a7dc794800d334a368f9b9a5339f6a1b9b',
+                                      'a05568873abce66b63e471dd21b9ea59486761772d73bd87266b5d920d54749b',
+                                      [(263,
+                                        264,
+                                        '      await act(async () => { host.querySelector("button")!.click(); '
+                                        '});\n')]),
+ '__tests__/rosterRace.test.ts': (None,
+                                  '671ce4f4e20d2ff0d8e72869d5253d9e99c193ffefa720af56ca04e8afd499c7',
+                                  [(0,
+                                    0,
+                                    '// SPDX-License-Identifier: Apache-2.0\n'
+                                    'import {beforeEach, it, expect, vi} from "vitest";\n'
+                                    'const api=vi.hoisted(()=>({\n'
+                                    '  listOrganizations:vi.fn(async()=>[{id:"personal"},{id:"team"}]),\n'
+                                    '  '
+                                    'listMembers:vi.fn(),listInvitations:vi.fn(async()=>[]),listUserInvitations:vi.fn(async()=>[])\n'
+                                    '}));\n'
+                                    'vi.mock("../lib/auth/authManager",()=>({authManager:{api,getServerUrl:()=>"https://preview.invalid"},api}));\n'
+                                    'vi.mock("../lib/sync/docSession",()=>({syncManager:{}}));\n'
+                                    'vi.mock("../lib/bridge",()=>({bridgeManager:{}}));\n'
+                                    'vi.mock("../lib/ipc",()=>({}));\n'
+                                    'import {useStore} from "../store";\n'
+                                    'const '
+                                    'session=(org:string,user="me")=>({activeOrganizationId:org,user:{id:user,name:"Demo",email:"demo@example.com"}});\n'
+                                    'const '
+                                    'member=(organizationId:string,userId="me")=>({organizationId,userId,id:userId,role:"member"});\n'
+                                    'beforeEach(()=>{\n'
+                                    '  api.listMembers.mockReset();\n'
+                                    '  '
+                                    'useStore.setState({session:session("team"),members:[],serverUrl:"https://preview.invalid"});\n'
+                                    '});\n'
+                                    'it.each(["personal","same user switched back","another login","another '
+                                    'server"])("ignores late team results after %s",async scenario=>{\n'
+                                    '  let resolve!:(x:unknown)=>void;\n'
+                                    '  api.listMembers.mockReturnValueOnce(new Promise(r=>resolve=r));\n'
+                                    '  const old=useStore.getState().refreshVault();\n'
+                                    '  await vi.waitFor(()=>expect(api.listMembers).toHaveBeenCalledOnce());\n'
+                                    '  const next=member("personal");\n'
+                                    '  useStore.setState({session:session("personal"),members:[next]});\n'
+                                    '  if(scenario==="same user switched back"){\n'
+                                    '    useStore.setState({session:session("team")});\n'
+                                    '    api.listMembers.mockResolvedValueOnce([member("team")]);\n'
+                                    '    await useStore.getState().refreshVault();\n'
+                                    '  }\n'
+                                    '  if(scenario==="another '
+                                    'login")useStore.setState({session:session("team","other")});\n'
+                                    '  if(scenario==="another '
+                                    'server")useStore.setState({session:session("team"),serverUrl:"https://other.invalid"});\n'
+                                    '  resolve([member("team"),member("team","someone")]);\n'
+                                    '  await old;\n'
+                                    '  expect(useStore.getState().members).toEqual([scenario==="same user switched '
+                                    'back"?member("team"):next]);\n'
+                                    '});\n'
+                                    'it("rejects names from another organization even when returned '
+                                    'together",async()=>{\n'
+                                    '  '
+                                    'api.listMembers.mockResolvedValueOnce([member("team"),member("personal","second")]);\n'
+                                    '  await useStore.getState().refreshVault();\n'
+                                    '  expect(useStore.getState().members).toEqual([member("team")]);\n'
+                                    '});\n'
+                                    'it("discards a late organization list before it can issue an obsolete roster '
+                                    'request",async()=>{\n'
+                                    '  let resolve!:(v:{id:string}[])=>void;\n'
+                                    '  api.listOrganizations.mockReturnValueOnce(new Promise(r=>resolve=r));\n'
+                                    '  const old=useStore.getState().refreshVault();\n'
+                                    '  api.listMembers.mockResolvedValueOnce([member("team")]);\n'
+                                    '  await useStore.getState().refreshVault();\n'
+                                    '  resolve([{id:"team"}]);\n'
+                                    '  await old;\n'
+                                    '  expect(api.listMembers).toHaveBeenCalledOnce();\n'
+                                    '  expect(useStore.getState().organizations).toHaveLength(2);\n'
+                                    '});\n')]),
+ 'components/AccountVaultsTab.tsx': ('73eeaaf288aff4c37887ad7e79e183b1af622293c1429726586fa1baa41761c7',
+                                     '71d6a901f84ff834eba37589ab35e38d3885963f627364ba67ca9b96fed3d528',
+                                     [(0, 0, 'import { useMainVault } from "./MainVault";\n'),
+                                      (560, 561, '  const main = useMainVault();\n'),
+                                      (562,
+                                       564,
+                                       '    ...organizations.filter(o => o.id === main.org?.id),\n'
+                                       '    ...organizations.filter(o => o.id !== main.org?.id && o.id === '
+                                       'activeOrgId),\n'
+                                       '    ...organizations.filter(o => o.id !== main.org?.id && o.id !== '
+                                       'activeOrgId),\n'),
+                                      (625, 626, '        name={main.org?.id === o.id ? main.label : o.name}\n'),
+                                      (807,
+                                       808,
+                                       '              .filter((o) => !vaultQuery.trim() || '
+                                       'o.name.toLowerCase().includes(vaultQuery.trim().toLowerCase()) || '
+                                       '(main.org?.id === o.id && '
+                                       'main.label.toLowerCase().includes(vaultQuery.trim().toLowerCase())))\n'),
+                                      (810,
+                                       811,
+                                       '                const pinned = main.org?.id === o.id;\n'
+                                       '                const labels = vaultCardLabels(pinned ? { name: main.label '
+                                       '} : o, usageFor(o.id), {\n'),
+                                      (813,
+                                       814,
+                                       '                const selected = (selectedOrgId ?? activeOrgId ?? '
+                                       'ordered[0]?.id) === o.id;\n'),
+                                      (829,
+                                       830,
+                                       '                    <VaultTile identity={`org:${o.id}`} name={labels.name} '
+                                       '/>\n'),
+                                      (833,
+                                       834,
+                                       '                        {pinned ? (labels.meta ? "⌂ Main · " : "⌂ Main") : '
+                                       '""}{labels.meta ?? ""}\n'),
+                                      (844,
+                                       845,
+                                       '            const sel = ordered.find((o) => o.id === (selectedOrgId ?? '
+                                       'activeOrgId ?? ordered[0]?.id));\n')]),
+ 'components/HodlHelp.css': (None,
+                             'a9857743f37678707e75d31ff49c6102f51c6e612c6301892d80eaf65725510d',
+                             [(0,
+                               0,
+                               '/* SPDX-License-Identifier: Apache-2.0 */\n'
+                               '.hm-help-row.skills-shortcut { padding-bottom:0 }\n'
+                               '.hm-help-compact,.hm-guide-top button,.hm-choices button {\n'
+                               '  background:none; border:0; font:inherit; color:var(--text-secondary);\n'
+                               '  border-radius:6px; cursor:pointer; padding:5px 7px; font-size:13px;\n'
+                               '}\n'
+                               '.hm-help-compact { display:flex; align-items:center; -webkit-app-region:no-drag; '
+                               '}\n'
+                               '.hm-guide {\n'
+                               '  flex:none; margin:8px clamp(12px,3%,42px); padding:9px 16px 12px;\n'
+                               '  background:var(--bg-surface); color:var(--text-primary); border-radius:12px;\n'
+                               '  border:1px solid var(--border); font-size:14px; max-height:39vh; overflow:auto;\n'
+                               '}\n'
+                               '.hm-guide-top,.hm-choices { display:flex; align-items:center; gap:8px; }\n'
+                               '.hm-guide-top { justify-content:space-between; }\n'
+                               '.hm-choices { flex-wrap:wrap; margin:5px 0; }\n'
+                               '.hm-choices button { color:var(--text-primary); border:1px solid var(--border); '
+                               'padding:6px 10px; }\n'
+                               '.hm-guide-top button:hover,.hm-help-compact:hover,.hm-choices button:hover { '
+                               'background:var(--bg-hover); color:var(--text-primary) }\n'
+                               '.hm-choices button[aria-expanded=true] { background:var(--accent-soft); '
+                               'color:var(--accent); border-color:currentColor }\n'
+                               'dialog.hm-help {\n'
+                               '  position:fixed; inset:0 0 0 auto; padding:0; margin:0; width:min(420px,100vw);\n'
+                               '  height:100dvh; max-height:100dvh; max-width:100vw; '
+                               'background:var(--bg-surface);\n'
+                               '  color:var(--text-primary); border:0; border-left:1px solid var(--border);\n'
+                               '  box-shadow:-8px 0 28px #0001; font-size:14px;\n'
+                               '}\n'
+                               '.hm-help::backdrop { background:transparent }\n'
+                               '.hm-help-body { height:100%; padding:24px; box-sizing:border-box; display:flex; '
+                               'flex-direction:column; gap:14px; }\n'
+                               '.hm-help h2,.hm-help h3 { font-size:20px; font-weight:600; margin:0; }\n'
+                               '.hm-help h3 { font-size:14px; margin:0 0 5px; }\n'
+                               '.hm-help .hm-guide-top button { font-size:23px; line-height:1; }\n'
+                               '.hm-help input { border:1px solid var(--border); border-radius:8px; '
+                               'background:var(--bg-app); color:inherit; padding:9px 12px; font:inherit; }\n'
+                               '.hm-help-results { overflow:auto; }\n'
+                               '.hm-help section { padding:14px 0; border-top:1px solid var(--border); }\n'
+                               '.hm-help section:first-child { border-top:0; padding-top:4px; }\n'
+                               '.hm-help summary { padding:6px 0; cursor:pointer; color:var(--text-secondary); }\n'
+                               '.hm-help summary:hover,.hm-help details[open] summary { color:var(--text-primary); '
+                               '}\n'
+                               '.hm-help p { margin:5px 0 10px; line-height:1.5; user-select:text; }\n')]),
+ 'components/HodlHelp.tsx': (None,
+                             '2f4d7e9be3b8573a1b1d286765875c414cedcf1019641ab3106246a39d4f0f4d',
+                             [(0,
+                               0,
+                               '// SPDX-License-Identifier: Apache-2.0\n'
+                               'import {useState, useEffect, useRef} from "react";\n'
+                               'import {copyText} from "../lib/clipboard";\n'
+                               'import {createPortal} from "react-dom";\n'
+                               'import {useStore} from "../store";\n'
+                               'import {topics} from "./helpTopics";\n'
+                               'import "./HodlHelp.css";\n'
+                               '\n'
+                               'const choices = [\n'
+                               '  {\n'
+                               '    title: "How it works",\n'
+                               '    text: "Chat as usual. Essence learns what matters to you. Night Shift '
+                               'organizes saved conversations into Living Notes. Ask your AI about HODLmind '
+                               'anytime.",\n'
+                               '    where: "Paste this into a new AI chat.",\n'
+                               '    prompt: "Help me get started with HODLmind.",\n'
+                               '  },\n'
+                               '  {\n'
+                               '    title: "Introduce yourself",\n'
+                               '    text: "Give your AI a head start. Share only what you want it to remember.",\n'
+                               '    where: "Paste this into a new AI chat.",\n'
+                               '    prompt: "Ask me one question at a time about what I do and my goal this week. '
+                               'Draft a short note for me to review. Before creating a note, confirm the wording '
+                               'and my personal vault with me.",\n'
+                               '  },\n'
+                               '  {\n'
+                               '    title: "Bring over an old chat",\n'
+                               '    text: "Review the summary. Paste only the parts you want to keep into a new '
+                               'chat with HODLmind.",\n'
+                               '    where: "Paste this into the old chat.",\n'
+                               '    prompt: "Summarize just the decisions, preferences and next steps I still '
+                               'need. Leave out sensitive details.",\n'
+                               '  },\n'
+                               '];\n'
+                               '\n'
+                               '// This guide does not open, seed, search or write a vault. Only the chosen\n'
+                               '// prompt goes to the clipboard, after a deliberate click.\n'
+                               'function Prompt({choice}:{choice:typeof choices[number]}) {\n'
+                               '  const [result,setResult] = useState<"ready"|"copying"|"done"|"error">("ready");\n'
+                               '  return <div style={{padding:"2px 8px 8px 14px",fontSize:13,lineHeight:1.42}}>\n'
+                               '    <div>{choice.text}</div>\n'
+                               '    <div style={{margin:"7px 0 4px",fontWeight:500}}>{choice.where}</div>\n'
+                               '    <div '
+                               'style={{userSelect:"text",color:"var(--text-secondary)"}}>{choice.prompt}</div>\n'
+                               '    <button type="button" className="link-btn" style={{padding:"6px 0"}} '
+                               'disabled={result==="copying"}\n'
+                               '      onClick={async()=>{\n'
+                               '        setResult("copying");\n'
+                               '        try {setResult(await copyText(choice.prompt) ? "done" : "error");}\n'
+                               '        catch {setResult("error");}\n'
+                               '      }}>{result==="done"?"Copied ✓":result==="copying"?"Copying…":"Copy '
+                               'message"}</button>\n'
+                               '    {result==="error" && <span role="status"> Select the text above to copy '
+                               'it.</span>}\n'
+                               '  </div>;\n'
+                               '}\n'
+                               '\n'
+                               'export function GettingStarted({query=""}:{query?:string}) {\n'
+                               '  const [selected,select]=useState<string|null>(null);\n'
+                               '  const options=choices.filter(c=>matches(query,"Getting '
+                               'Started",c.title,c.text,c.prompt));\n'
+                               '  if(!options.length) return null;\n'
+                               '  const active=options.find(c=>c.title===selected);\n'
+                               '  return <div>\n'
+                               '    <div className="hm-choices">\n'
+                               '      {options.map(c=><button key={c.title} type="button" '
+                               'aria-expanded={active===c}\n'
+                               '        onClick={()=>select(active===c?null:c.title)}>{c.title}</button>)}\n'
+                               '    </div>\n'
+                               '    {active && <Prompt key={active.title} choice={active}/>}\n'
+                               '  </div>;\n'
+                               '}\n'
+                               '\n'
+                               'const hidden = new Set<string>();\n'
+                               'function Guide({storageKey}:{storageKey:string}) {\n'
+                               '  const [dismissed,dismiss]=useState(()=>{\n'
+                               '    try {return hidden.has(storageKey)||localStorage.getItem(storageKey)==="1";}\n'
+                               '    catch {return hidden.has(storageKey);}\n'
+                               '  });\n'
+                               '  if(dismissed) return null;\n'
+                               '  return <section className="hm-guide" aria-label="Getting Started">\n'
+                               '    <div className="hm-guide-top"><strong>Getting Started</strong>\n'
+                               '      <button type="button" title="Find this guide again in Help" onClick={()=>{\n'
+                               '        hidden.add(storageKey);\n'
+                               '        try {localStorage.setItem(storageKey,"1");} catch { /* Session only. */ }\n'
+                               '        dismiss(true);\n'
+                               '      }}>Hide guide</button>\n'
+                               '    </div>\n'
+                               '    <GettingStarted/>\n'
+                               '  </section>;\n'
+                               '}\n'
+                               '\n'
+                               'export function WelcomeGuide(){\n'
+                               '  const key=useStore(s=>s.authStatus==="signed-in" && s.session?.user.id && '
+                               '!s.switchingVault\n'
+                               '    ? "hodlmind.guide.v1:"+JSON.stringify([s.serverUrl,s.session.user.id]) : '
+                               'null);\n'
+                               '  return key ? <Guide key={key} storageKey={key}/> : null;\n'
+                               '}\n'
+                               '\n'
+                               'function matches(query:string,...values:string[]){\n'
+                               '  const text=values.join(" ").toLowerCase();\n'
+                               '  return '
+                               'query.toLowerCase().trim().split(/\\s+/).every(word=>text.includes(word));\n'
+                               '}\n'
+                               '\n'
+                               'export function '
+                               'HelpButton({open,compact=false}:{open:()=>void;compact?:boolean}){\n'
+                               '  const icon=<svg width="18" height="18" viewBox="0 0 24 24" fill="none" '
+                               'stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">\n'
+                               '    <circle cx="12" cy="12" r="9.3"/><path d="M9.25 9.25a2.78 2.78 0 1 1 4.2 '
+                               '2.4Q12 12.5 12 14m0 3h.01"/>\n'
+                               '  </svg>;\n'
+                               '  if(compact) return <button type="button" className="hm-help-compact" '
+                               'title="Help" aria-label="Help" onClick={open}>{icon}</button>;\n'
+                               '  return <div className="skills-shortcut hm-help-row">\n'
+                               '    <button type="button" className="skills-shortcut-row" '
+                               'onClick={open}>{icon}Help</button>\n'
+                               '  </div>;\n'
+                               '}\n'
+                               '\n'
+                               'export function HelpPanel({close}:{close:()=>void}) {\n'
+                               '  const dialog=useRef<HTMLDialogElement>(null);\n'
+                               '  const [query,search]=useState("");\n'
+                               '  useEffect(()=>{\n'
+                               '    const panel=dialog.current!;\n'
+                               '    panel.showModal();\n'
+                               '    return ()=>panel.close();\n'
+                               '  },[]);\n'
+                               '  const starter=choices.some(c=>matches(query,"Getting '
+                               'Started",c.title,c.text,c.prompt));\n'
+                               '  const '
+                               'groups=topics.map(g=>({...g,items:g.items.filter(i=>matches(query,g.title,i.question,i.answer))})).filter(g=>g.items.length);\n'
+                               '  return createPortal(<dialog aria-label="HODLmind Help" ref={dialog} '
+                               'className="hm-help"\n'
+                               '    onCancel={e=>{e.preventDefault();close();}}\n'
+                               '    onClick={e=>{if(e.target===dialog.current) close();}}>\n'
+                               '    <div className="hm-help-body">\n'
+                               '      <div className="hm-guide-top"><h2>Help</h2><button type="button" '
+                               'onClick={close} aria-label="Close Help">×</button></div>\n'
+                               '      <input type="search" autoFocus aria-label="Search Help" value={query} '
+                               'placeholder="Search Help" onChange={e=>search(e.target.value)}/>\n'
+                               '      <div className="hm-help-results" key={query}>\n'
+                               '        {starter && <section><h3>Getting Started</h3><GettingStarted '
+                               'query={query}/></section>}\n'
+                               '        {groups.map(g=><section key={g.title}><h3>{g.title}</h3>\n'
+                               '          {g.items.map(i=><details key={i.question}>\n'
+                               '            <summary>{i.question}</summary><p>{i.answer}</p>\n'
+                               '          </details>)}\n'
+                               '        </section>)}\n'
+                               '        {!starter&&!groups.length&&<p role="status">No topics found. Try “vault”, '
+                               '“AI” or “backup”.</p>}\n'
+                               '      </div>\n'
+                               '    </div>\n'
+                               '  </dialog>,document.body);\n'
+                               '}\n')]),
+ 'components/HomeNavigation.tsx': ('c5b12ddf6aca4ae3b829650d243247a2d1961a63e7b1fcf818623fdbabae7d5c',
+                                   'e847a59b50e53a1d99c22e568be26783b63a47f9fd4a4d8489a7289d6a6e38cc',
+                                   [(30,
+                                     31,
+                                     '  const canManage = !!orgId && st.members.some((member) => '
+                                     'member.organizationId === orgId && member.userId === st.session?.user.id && '
+                                     '(member.role === "owner" || member.role === "admin"));\n'),
+                                    (46,
+                                     47,
+                                     '  }, [hasHome, st.vault?.path, orgId, appearanceKnown, canManage, '
+                                     'st.members.length, st.vaultSyncStatus, st.tree === null]);\n'),
+                                    (88,
+                                     89,
+                                     '  const canManage = !!orgId && st.members.some((member) => '
+                                     'member.organizationId === orgId && member.userId === st.session?.user.id && '
+                                     '(member.role === "owner" || member.role === "admin"));\n')]),
+ 'components/HtmlView.tsx': ('52d39b80827d8ffb311e25ff4bd11dce5e6d1a6dfce68e3c289df1740023d5c8',
+                             'c2d97437e743265f90752f793ba95f378652c6bb03c2d6fa6339ef33a3f790fc',
+                             [(1, 2, 'import { useContext, useEffect, useMemo, useRef, useState } from "react";\n'),
+                              (4,
+                               5,
+                               'import { useStore, readOrgVaults } from "../store";\n'
+                               'import { rosterKey } from "../lib/vaultRoster";\n'),
+                              (44,
+                               44,
+                               '  // Refresh only the stock people display, even on older Homes with no polling.\n'
+                               '  // Presence events and a different ordering of the same people do not reload '
+                               'Home.\n'
+                               '  const watchesRoster = isHome && content?.includes("HODLmind Home, version") && '
+                               'content.includes("baalda.vault.people");\n'
+                               '  const members = useStore(s => watchesRoster ? s.members : null);\n'
+                               '  const session = useStore(s => watchesRoster ? s.session : null);\n'
+                               '  const switchingVault = useStore(s => watchesRoster ? s.switchingVault : null);\n'
+                               '  const roster = useMemo(() => members\n'
+                               '    ? rosterKey({members, session, switchingVault, vault, syncEnabled}, '
+                               'readOrgVaults())\n'
+                               '    : "", [members, session, switchingVault, vault, syncEnabled]);\n'),
+                              (107,
+                               108,
+                               '  }, [docId, epoch, mode, path, revision, syncEnabled, userId, roster]);\n'),
+                              (135,
+                               136,
+                               '        <iframe ref={frame} '
+                               'key={`${path}:${epoch}:${revision}:${roster}:${syncEnabled}:${userId}`} '
+                               'className="html-frame" title={path}\n')]),
+ 'components/MainVault.tsx': (None,
+                              'e0b44ad25dab1372e83e8677140ad961c5d97cf48c1175d9ca4977cd67833c40',
+                              [(0,
+                                0,
+                                'import { useEffect, useState, useSyncExternalStore } from "react";\n'
+                                'import { useStore } from "../store";\n'
+                                'import { authManager } from "../lib/auth/authManager";\n'
+                                'import { toast } from "../lib/toast";\n'
+                                'import type { Organization, Member } from "../lib/api";\n'
+                                'import { POPOVER_VAULT_ROWS, type VaultRow } from "../lib/vaultRows";\n'
+                                '\n'
+                                '// This preference belongs to one person on this computer. It never configures '
+                                'AI,\n'
+                                '// changes a folder path or edits the name that collaborators see.\n'
+                                'const changed = "hodlmind-main-updated";\n'
+                                'const server = "https://notes.hodlmind.org";\n'
+                                'export const mainCandidate = (o: Organization) => '
+                                '/^hm-[a-f0-9]{12}$/.test(o.slug);\n'
+                                'export function ownsVault(roster: readonly Member[], user: string, org: string) '
+                                '{\n'
+                                '  return roster.some(m => m.organizationId === org && m.userId === user && m.role '
+                                '=== "owner");\n'
+                                '}\n'
+                                'function subscribe(onChange: () => void) {\n'
+                                '  window.addEventListener(changed, onChange);\n'
+                                '  window.addEventListener("storage", onChange);\n'
+                                '  return () => {\n'
+                                '    window.removeEventListener(changed, onChange);\n'
+                                '    window.removeEventListener("storage", onChange);\n'
+                                '  };\n'
+                                '}\n'
+                                'function read(key: string) {\n'
+                                '  try { return key ? localStorage.getItem(key) ?? "" : ""; } catch { return ""; '
+                                '}\n'
+                                '}\n'
+                                'function write(key: string, value: string) {\n'
+                                '  if (!key || read(key) === value) return;\n'
+                                '  try {\n'
+                                '    if (value) localStorage.setItem(key, value);\n'
+                                '    else localStorage.removeItem(key);\n'
+                                '    window.dispatchEvent(new Event(changed));\n'
+                                '  } catch { toast("Couldn’t save this name on this computer.", "error"); }\n'
+                                '}\n'
+                                'export function useMainVault() {\n'
+                                '  const user = useStore(s => s.authStatus === "signed-in" ? s.session?.user.id : '
+                                'undefined);\n'
+                                '  const origin = useStore(s => s.serverUrl);\n'
+                                '  const orgs = useStore(s => s.organizations);\n'
+                                '  const roster = useStore(s => s.members);\n'
+                                '  const key = user && origin === server ? "hodlmind.main.v1:" + '
+                                'encodeURIComponent(user) : "";\n'
+                                '  const saved = useSyncExternalStore(subscribe, () => read(key), () => "");\n'
+                                '  const member = roster?.find(m => m.organizationId === saved && m.userId === '
+                                'user);\n'
+                                '  const org = saved && (!member || member.role === "owner") ? orgs.find(o => o.id '
+                                '=== saved) : undefined;\n'
+                                '  const aliasKey = org ? key + ":" + encodeURIComponent(org.id) : "";\n'
+                                '  const alias = useSyncExternalStore(subscribe, () => read(aliasKey), () => "");\n'
+                                '  const label = alias || (org?.name === "Living Notes" ? "My Vault" : org?.name '
+                                '|| "My Vault");\n'
+                                '  return { user, key, saved, org, aliasKey, label };\n'
+                                '}\n'
+                                '\n'
+                                '// Only the switcher discovers the original vault. Check ownership even if\n'
+                                '// someone else shared a HODLmind-created vault with the same name.\n'
+                                'export function useIdentifyMain() {\n'
+                                '  const main = useMainVault();\n'
+                                '  const orgs = useStore(s => s.organizations);\n'
+                                '  const members = useStore(s => s.members);\n'
+                                '  const { user, key, saved } = main;\n'
+                                '  useEffect(() => {\n'
+                                '    if (!key || !user || !orgs.length) return;\n'
+                                '    const candidates = orgs.filter(mainCandidate);\n'
+                                '    if (saved && orgs.some(o => o.id === saved)) {\n'
+                                '      const me = members.find(m => m.userId === user && m.organizationId === '
+                                'saved);\n'
+                                '      if (me && me.role !== "owner") write(key, "");\n'
+                                '      return;\n'
+                                '    }\n'
+                                '    if (!candidates.length) return;\n'
+                                '    let stale = false;\n'
+                                '    void (async () => {\n'
+                                '      const matches: string[] = [];\n'
+                                '      for (const o of candidates) {\n'
+                                '        if (stale || authManager.getServerUrl() !== server) return;\n'
+                                '        const known = members.some(m => m.organizationId === o.id && m.userId === '
+                                'user);\n'
+                                '        const roster = known ? members : await '
+                                'authManager.api.listMembers(o.id);\n'
+                                '        if (ownsVault(roster, user, o.id)) matches.push(o.id);\n'
+                                '      }\n'
+                                '      if (!stale && read(key) === saved && matches.length === 1) write(key, '
+                                'matches[0]);\n'
+                                '    })().catch(() => { /* Offline or ambiguous. Never infer ownership from the '
+                                'name. */ });\n'
+                                '    return () => { stale = true; };\n'
+                                '  }, [user, key, saved, orgs, members]);\n'
+                                '  return main;\n'
+                                '}\n'
+                                '\n'
+                                'export function menuRows(rows: VaultRow[], id: string | undefined, label: string) '
+                                '{\n'
+                                '  // Pin before the four-item cutoff. The remaining rows are already in\n'
+                                '  // current-first, then most-recent order. Keep the menu and shortcuts aligned.\n'
+                                '  const pin = rows.find(r => r.kind === "synced" && r.orgId === id);\n'
+                                '  const rest = rows.filter(r => r !== pin).slice(0, POPOVER_VAULT_ROWS - (pin ? 1 '
+                                ': 0));\n'
+                                '  rest.sort((a,b) => a.name.localeCompare(b.name, undefined, { sensitivity: '
+                                '"base" }) || a.key.localeCompare(b.key));\n'
+                                '  return pin ? [{ ...pin, name: label, main: true }, ...rest] : rest;\n'
+                                '}\n'
+                                '\n'
+                                'export function MainName({ id }: { id: string }) {\n'
+                                '  const { user, key, org, label, aliasKey } = useMainVault();\n'
+                                '  const members = useStore(s => s.members);\n'
+                                '  const [draft, setDraft] = useState<string | null>(null);\n'
+                                '  if (!user || !key || !ownsVault(members, user, id)) return null;\n'
+                                '  // Older owner-created accounts may predate automatic provisioning.\n'
+                                '  if (!org) return <button type="button" onClick={() => write(key, id)}>Pin as my '
+                                'main vault on this computer</button>;\n'
+                                '  if (org.id !== id) return null;\n'
+                                '  const value = draft ?? label;\n'
+                                '  function save() {\n'
+                                '    const next = value.trim();\n'
+                                '    if (!next) return;\n'
+                                '    write(aliasKey, next);\n'
+                                '    setDraft(null);\n'
+                                '  }\n'
+                                '  return <div style={{ marginBottom: 14 }}>\n'
+                                '    <label htmlFor="hm-main-name">Main vault name on this computer</label>\n'
+                                '    <div className="row invite-bar">\n'
+                                '      <input id="hm-main-name" value={value} maxLength={60}\n'
+                                '        onChange={e => setDraft(e.target.value)}\n'
+                                '        onKeyDown={e => {\n'
+                                '          if (e.key === "Enter" && !e.nativeEvent.isComposing) { '
+                                'e.preventDefault(); save(); }\n'
+                                '          if (e.key === "Escape" && draft !== null) { e.stopPropagation(); '
+                                'setDraft(null); }\n'
+                                '        }} />\n'
+                                '      <button type="button" disabled={!value.trim() || value.trim() === label} '
+                                'onClick={save}>Save</button>\n'
+                                '    </div>\n'
+                                '  </div>;\n'
+                                '}\n')]),
+ 'components/SidebarHeader.tsx': ('99b75e62560bf3cdadfb9b066f88d0d78e73bfe18acae012c200042b25c13db4',
+                                  'cc7ef95b9cbaa5471e7a443d261f286aa520518687cd6111b7e5a7954a81ed82',
+                                  [(84,
+                                    84,
+                                    '  const main = rows.find(r => r.main && r.kind === "synced" &&\n'
+                                    '    r.orgId === (switching ? switching.orgId : syncEnabled ? activeOrg?.id : '
+                                    'null));\n'),
+                                   (85,
+                                    86,
+                                    '    ? (main?.name ?? switching?.name ?? (syncEnabled && activeOrg ? '
+                                    'activeOrg.name : vault.name))\n')]),
+ 'components/VaultSettingsDialog.tsx': ('fd76b7b58ce5269adc525a57f3240b7d001d1e3b61d79eb35674a36872d61f2f',
+                                        'a720493f4b46399344ca1020ce6cee3367a39e0d759c45113c4bffea6b51181b',
+                                        [(0, 0, 'import { useMainVault, MainName } from "./MainVault";\n'),
+                                         (257,
+                                          257,
+                                          '  const main = useMainVault();\n'
+                                          '  const displayName = activeOrg && main.org?.id === activeOrg.id ? '
+                                          'main.label : activeOrg?.name;\n'),
+                                         (290,
+                                          291,
+                                          '    const me = members.find((m) => m.organizationId === '
+                                          'session?.activeOrganizationId && m.userId === session?.user.id);\n'),
+                                         (296,
+                                          297,
+                                          '  const myMember = members.find((m) => m.organizationId === '
+                                          'session?.activeOrganizationId && m.userId === session?.user.id);\n'),
+                                         (320,
+                                          321,
+                                          '          <h1>{(isSynced ? displayName : null) ?? vault?.name ?? '
+                                          '"Vault"}</h1>\n'),
+                                         (380, 381, '              activeOrgName={displayName ?? null}\n'),
+                                         (497,
+                                          497,
+                                          '      {isSynced && isOwner && activeOrgId && <MainName '
+                                          'key={activeOrgId} id={activeOrgId} />}\n')]),
+ 'components/VaultSwitcher.tsx': ('c61a8ab87afd7c3f8b0d7fa1404632c7d974a0cf6d99b026e1f96cb6d3243966',
+                                  '9d56cb84d02b1d8f6ebbb7db9426c18f1eb25010f3a63cc292352ef5a8f961c9',
+                                  [(0,
+                                    0,
+                                    'import { vaultStatus, openOrganization } from "./vaultStatus";\n'
+                                    'import { membersFor } from "../lib/vaultRoster";\n'
+                                    'import { menuRows, useIdentifyMain } from "./MainVault";\n'),
+                                   (12, 13, 'import { recentVaultRows, type VaultRow } from "../lib/vaultRows";\n'),
+                                   (38, 38, '  const main = useIdentifyMain();\n'),
+                                   (59, 60, '      menuRows(recentVaultRows({\n'),
+                                   (66,
+                                    73,
+                                    '        budget: Infinity,\n'
+                                    '      }), main.org?.id, main.label),\n'
+                                    '    [signedIn, organizations, locals, recents, openPath, main.org?.id, '
+                                    'main.label],\n'),
+                                   (166, 172, ''),
+                                   (192,
+                                    193,
+                                    '  const user = useStore(s => s.session?.user.id);\n'
+                                    '  const switching = useStore(s => s.switchingVault);\n'
+                                    '  const pending = useStore(s => s.syncPending);\n'
+                                    '  const enabled = useStore(s => s.syncEnabled);\n'
+                                    '  const status = useStore(s => s.vaultSyncStatus);\n'
+                                    '  const org = !switching && signedIn ? openOrganization(rows,activeOrgId) : '
+                                    'null;\n'
+                                    '  const live = org && enabled && (status === "synced" || status === '
+                                    '"read-only");\n'
+                                    '  const total = live && user ? membersFor(members,org,user)?.length : '
+                                    'null;\n'),
+                                   (196,
+                                    196,
+                                    '      style={{maxHeight:"calc(100dvh - '
+                                    '116px)",overflowY:"auto",gridAutoRows:"max-content"}}\n'),
+                                   (216,
+                                    217,
+                                    '            <span className="vault-card-sub">{row.main ? "⌂ Main · " : '
+                                    '""}{row.current && org && enabled && pending && status==="synced" ? '
+                                    '"Syncing…" : vaultStatus(row,org,enabled,status)}{row.current && total && '
+                                    'total > 1 ? " · Shared" : ""}</span>\n'),
+                                   (261,
+                                    270,
+                                    '            hint={!signedIn ? "Turn on sync" : total ? total + (total === 1 ? '
+                                    '" member" : " members") : undefined}\n')]),
+ 'components/__tests__/gettingStarted.test.ts': (None,
+                                                 '0040f8cb9666852bf0c0fbd67fb825d8d46e0230b3672c6b00b8e9acb6802f20',
+                                                 [(0,
+                                                   0,
+                                                   '// SPDX-License-Identifier: Apache-2.0\n'
+                                                   '// @vitest-environment jsdom\n'
+                                                   'import {act, createElement as h} from "react";\n'
+                                                   'import {createRoot,type Root} from "react-dom/client";\n'
+                                                   'import {afterEach,beforeEach,expect,it,vi} from "vitest";\n'
+                                                   'import {GettingStarted,WelcomeGuide} from "../HodlHelp";\n'
+                                                   '\n'
+                                                   'const session=vi.hoisted(()=>({user:{id:"one"}}));\n'
+                                                   'vi.mock("../../store",()=>({useStore:(f:Function)=>f({authStatus:"signed-in",session,serverUrl:"demo"})}));\n'
+                                                   'const copy=vi.hoisted(()=>vi.fn());\n'
+                                                   'vi.mock("../../lib/clipboard",()=>({copyText:copy}));\n'
+                                                   'let r:Root,el:HTMLDivElement;\n'
+                                                   'async function click(label:string){await '
+                                                   'act(async()=>Array.from(el.querySelectorAll("button")).find(b=>b.textContent?.includes(label))!.click());}\n'
+                                                   'beforeEach(async()=>{\n'
+                                                   ' Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});\n'
+                                                   ' copy.mockReset().mockResolvedValue(true);\n'
+                                                   ' '
+                                                   'el=document.createElement("div");document.body.appendChild(el);r=createRoot(el);\n'
+                                                   ' await act(async()=>r.render(h(GettingStarted)));\n'
+                                                   '});\n'
+                                                   'afterEach(()=>{act(()=>r.unmount());el.remove()});\n'
+                                                   'it("offers three choices with no automatic copy or text '
+                                                   'entry",()=>{\n'
+                                                   ' expect(el.querySelectorAll("button")).toHaveLength(3);\n'
+                                                   ' expect(copy).not.toHaveBeenCalled();\n'
+                                                   '});\n'
+                                                   'it("remembers dismissal on this computer separately for each '
+                                                   'account",async()=>{\n'
+                                                   ' await act(async()=>r.render(h(WelcomeGuide)));\n'
+                                                   ' await click("Hide guide");\n'
+                                                   ' await act(async()=>r.render(null));\n'
+                                                   ' await act(async()=>r.render(h(WelcomeGuide)));\n'
+                                                   ' expect(el.textContent).toEqual("");\n'
+                                                   ' session.user.id="two";\n'
+                                                   ' await act(async()=>r.render(h(WelcomeGuide)));\n'
+                                                   ' expect(el.textContent).toContain("Getting Started");\n'
+                                                   '});\n'
+                                                   'it("copies the approved starter without the '
+                                                   'instructions",async()=>{\n'
+                                                   ' await click("How it works");await click("Copy message");\n'
+                                                   ' expect(copy).toHaveBeenCalledWith("Help me get started with '
+                                                   'HODLmind.");\n'
+                                                   ' expect(el.textContent).toContain("Copied");\n'
+                                                   '});\n'
+                                                   'it("asks for review and a personal destination before note '
+                                                   'creation",async()=>{\n'
+                                                   ' await click("Introduce");await click("Copy message");\n'
+                                                   ' expect(copy.mock.calls[0][0]).toContain("confirm the wording '
+                                                   'and my personal vault");\n'
+                                                   '});\n'
+                                                   'it("separates old chat instructions and resets copied '
+                                                   'feedback",async()=>{\n'
+                                                   ' await click("Introduce");await click("Copy message");\n'
+                                                   ' await click("Bring '
+                                                   'over");expect(el.textContent).toContain("into the old chat");\n'
+                                                   ' expect(el.textContent).not.toMatch(/Copied|personal vault/);\n'
+                                                   ' await click("Copy '
+                                                   'message");expect(copy.mock.calls[1][0]).toContain("Leave out '
+                                                   'sensitive details");\n'
+                                                   '});\n'
+                                                   'it("offers manual selection on clipboard failure",async()=>{\n'
+                                                   ' copy.mockResolvedValueOnce(false);\n'
+                                                   ' await click("How it works");await click("Copy message");\n'
+                                                   ' expect(el.textContent).toContain("Select the '
+                                                   'text");expect(el.textContent).not.toContain("Copied");\n'
+                                                   '});\n')]),
+ 'components/__tests__/mainVault.test.ts': (None,
+                                            '86eb33facf39aa09ea679927d25e4359cb3bb148ad5332b37cc3a52a042d9aba',
+                                            [(0,
+                                              0,
+                                              '// @vitest-environment jsdom\n'
+                                              'import {act,createElement as h} from "react";\n'
+                                              'import {createRoot, type Root} from "react-dom/client";\n'
+                                              'import {beforeEach,afterEach,describe,it,expect,vi} from "vitest";\n'
+                                              'import {recentVaultRows} from "../../lib/vaultRows";\n'
+                                              'import {MainName, menuRows, useIdentifyMain} from "../MainVault";\n'
+                                              'const fixtures = vi.hoisted(()=>({\n'
+                                              '  state: {} as Record<string,unknown>, list:vi.fn(), '
+                                              'server:"https://notes.hodlmind.org"\n'
+                                              '}));\n'
+                                              'vi.mock("../../store",()=>({useStore:(f:(s:unknown)=>unknown)=>f(fixtures.state)}));\n'
+                                              'vi.mock("../../lib/auth/authManager",()=>({authManager:{getServerUrl:()=>fixtures.server,api:{listMembers:fixtures.list}}}));\n'
+                                              'vi.mock("../../lib/toast",()=>({toast:vi.fn()}));\n'
+                                              'const own={id:"personal",slug:"hm-123456789abc",name:"Living '
+                                              'Notes"};\n'
+                                              'const other={id:"other",slug:"hm-bbbbbbcccccc",name:"Living '
+                                              'Notes"};\n'
+                                              'const me={userId:"a",role:"owner",organizationId:own.id};\n'
+                                              'const them={userId:"a",role:"member",organizationId:other.id};\n'
+                                              'const '
+                                              'where=(id:string)=>({user:{id},activeOrganizationId:own.id});\n'
+                                              'function Probe(){\n'
+                                              '  const main=useIdentifyMain();\n'
+                                              '  return h("div",null,h("output",null,main.org ? main.org.id+" '
+                                              '"+main.label : "No main"),h(MainName,{id:own.id}));\n'
+                                              '}\n'
+                                              'let root:Root, el:HTMLDivElement;\n'
+                                              'async function render() {await '
+                                              'act(async()=>{root.render(h(Probe));});}\n'
+                                              'const value=()=>el.querySelector("output")?.textContent;\n'
+                                              'beforeEach(()=>{\n'
+                                              '  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});\n'
+                                              '  localStorage.clear();\n'
+                                              '  fixtures.list.mockReset().mockResolvedValue([them]);\n'
+                                              '  '
+                                              'fixtures.state={session:where("a"),authStatus:"signed-in",organizations:[other,own],members:[me],serverUrl:fixtures.server};\n'
+                                              '  '
+                                              'el=document.createElement("div");document.body.appendChild(el);root=createRoot(el);\n'
+                                              '});\n'
+                                              'afterEach(()=>{act(()=>root.unmount());el.remove();});\n'
+                                              'describe("HODLmind main vault",()=>{\n'
+                                              ' it("uses membership not order or name, and keeps a private alias '
+                                              'across restarts",async()=>{\n'
+                                              '   await render();expect(value()).toBe("personal My Vault");\n'
+                                              '   expect(fixtures.list).toHaveBeenCalledWith("other");\n'
+                                              '   const input=el.querySelector("input")!;\n'
+                                              '   act(()=>{\n'
+                                              '    '
+                                              'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"  '
+                                              'Mo’e’s Brain  ");\n'
+                                              '    input.dispatchEvent(new Event("input",{bubbles:true}));\n'
+                                              '   });\n'
+                                              '   act(()=>el.querySelector("button")!.click());\n'
+                                              '   expect(value()).toBe("personal Mo’e’s Brain");\n'
+                                              '   act(()=>root.unmount());root=createRoot(el);await render();\n'
+                                              '   expect(value()).toBe("personal Mo’e’s Brain");\n'
+                                              '   expect(own.name).toBe("Living Notes");\n'
+                                              '   '
+                                              'fixtures.state.session=where("b");fixtures.state.members=[{...me,role:"member",userId:"b"}];\n'
+                                              '   await render();expect(value()).toBe("No '
+                                              'main");expect(el.querySelector("input")).toBeNull();\n'
+                                              '   fixtures.state.session=where("a");fixtures.state.members=[me];\n'
+                                              '   await render();expect(value()).toBe("personal Mo’e’s Brain");\n'
+                                              '   fixtures.state.serverUrl="https://different.invalid";await '
+                                              'render();expect(value()).toBe("No main");\n'
+                                              ' });\n'
+                                              ' it("does not label a collaborator\'s shared vault or guess '
+                                              'offline",async()=>{\n'
+                                              '   '
+                                              'fixtures.state.members=[them];fixtures.state.organizations=[other];await '
+                                              'render();\n'
+                                              '   expect(value()).toBe("No '
+                                              'main");expect(el.querySelector("button")).toBeNull();\n'
+                                              '   '
+                                              'fixtures.state.organizations=[other,own];fixtures.list.mockRejectedValue(new '
+                                              'Error("offline"));await render();\n'
+                                              '   expect(value()).toBe("No main");\n'
+                                              ' });\n'
+                                              ' it("removes the pin on observed owner loss and never borrows '
+                                              'another user\'s role",async()=>{\n'
+                                              '   await render();expect(value()).toBe("personal My Vault");\n'
+                                              '   '
+                                              'fixtures.state.members=[{...me,role:"member"},{...me,userId:"b"}];await '
+                                              'render();\n'
+                                              '   expect(value()).toBe("No '
+                                              'main");expect(el.querySelector("button")).toBeNull();\n'
+                                              ' });\n'
+                                              ' it("offers owner confirmation for legacy accounts or ambiguous '
+                                              'ownership",async()=>{\n'
+                                              '   fixtures.state.organizations=[{...own,slug:"legacy"}];await '
+                                              'render();\n'
+                                              '   expect(value()).toBe("No '
+                                              'main");act(()=>el.querySelector("button")!.click());\n'
+                                              '   expect(value()).toBe("personal My Vault");\n'
+                                              ' });\n'
+                                              ' it("does not pick the first of two possible owner '
+                                              'vaults",async()=>{\n'
+                                              '   fixtures.list.mockResolvedValue([{...them,role:"owner"}]);await '
+                                              'render();expect(value()).toBe("No main");\n'
+                                              ' });\n'
+                                              ' it("keeps the main pin and currently open shared vault even among '
+                                              'twenty other vaults",()=>{\n'
+                                              '   const '
+                                              'orgs=Array.from({length:20},(_,i)=>({id:"id"+i,name:"Studio '
+                                              '"+i}));\n'
+                                              '   const '
+                                              'rows=recentVaultRows({organizations:[...orgs,own],locals:[],orgVaults:Object.fromEntries(orgs.map(o=>[o.id,o.id])),\n'
+                                              '     '
+                                              'openedAt:Object.fromEntries(orgs.map((o,i)=>[o.id,i])),openPath:"id0",budget:Infinity});\n'
+                                              '   const view=menuRows(rows,own.id,"My Vault");\n'
+                                              '   '
+                                              'expect(view).toHaveLength(4);expect(view[0]).toMatchObject({name:"My '
+                                              'Vault",main:true,current:false,key:"org:personal"});\n'
+                                              '   '
+                                              'expect(view.filter(r=>r.current).map(r=>r.key)).toEqual(["org:id0"]);\n'
+                                              '   expect(new Set(view.map(r=>r.key)).size).toBe(4);\n'
+                                              '   '
+                                              'expect(menuRows(rows,undefined,"").every(r=>!r.main)).toBe(true);\n'
+                                              ' });\n'
+                                              ' it("does not change an open local folder with the same '
+                                              'name",()=>{\n'
+                                              '   const '
+                                              'rows=recentVaultRows({organizations:[own],locals:[{path:"/a",name:"Living '
+                                              'Notes",openedAt:100}],openPath:"/a",openedAt:{},orgVaults:{}});\n'
+                                              '   expect(menuRows(rows,own.id,"My '
+                                              'Vault")[1]).toMatchObject({name:"Living '
+                                              'Notes",current:true,kind:"local"});\n'
+                                              ' });\n'
+                                              '});\n'
+                                              '\n'
+                                              'import { VaultSwitcherPopover } from "../VaultSwitcher";\n'
+                                              'vi.mock("../VaultIconSvg",()=>({default:()=>null}));\n'
+                                              'vi.mock("../useVaultLists",()=>({useLocalVaults:()=>[],useRecentVaults:()=>[],useLocalFolderClasses:()=>({classes:{}})}));\n'
+                                              'vi.mock("../../lib/ipc",()=>({}));\n'
+                                              'it("renders a single Main label under the private name and keeps a '
+                                              'shared vault checked",async()=>{\n'
+                                              '  fixtures.state.pendingInvitations=[];\n'
+                                              '  fixtures.state.vault={path:"/shared"};\n'
+                                              '  const '
+                                              'rows=recentVaultRows({organizations:[own,other],locals:[],orgVaults:{other:"/shared"},openedAt:{"/shared":99},openPath:"/shared"});\n'
+                                              '  await '
+                                              'act(async()=>root.render(h(VaultSwitcherPopover,{rows:menuRows(rows,"personal","Mo’e’s '
+                                              'Brain"),onClose:vi.fn()})));\n'
+                                              '  const tiles=el.querySelectorAll(\'[role="menuitemradio"]\');\n'
+                                              '  expect(tiles).toHaveLength(2);\n'
+                                              '  expect(tiles[0].textContent).toContain("Mo’e’s Brain");\n'
+                                              '  expect(tiles[0].textContent).toContain("⌂ Main");\n'
+                                              '  expect(tiles[0].getAttribute("aria-checked")).toBe("false");\n'
+                                              '  expect(tiles[1].textContent).not.toContain("⌂ Main");\n'
+                                              '  expect(tiles[1].getAttribute("aria-checked")).toBe("true");\n'
+                                              '});\n')]),
+ 'components/helpTopics.ts': (None,
+                              '2bd43f755329dcf2564b35d49c757a398b0a79087dd77eba0a3aaa8185c0da48',
+                              [(0,
+                                0,
+                                '// SPDX-License-Identifier: Apache-2.0\n'
+                                '// Adapted from the published HODLmind guide. All search stays local.\n'
+                                'export const topics = [\n'
+                                '  {\n'
+                                '    "title": "How HODLmind works",\n'
+                                '    "items": [\n'
+                                '      {\n'
+                                '        "question": "What does HODLmind remember?",\n'
+                                '        "answer": "When your connected AI saves a conversation, HODLmind keeps '
+                                'your messages and short summaries of the replies. Essence learns about you over '
+                                'time. Living Notes gives you notes you can read and edit. You can tell your AI '
+                                'what matters, like “I own a bakery and prefer short, friendly captions.”"\n'
+                                '      },\n'
+                                '      {\n'
+                                '        "question": "How do I correct something?",\n'
+                                '        "answer": "Tell your connected AI what changed. Try “We’re posting on '
+                                'Fridays now, instead of Mondays.” You can also ask it to forget a specific fact. '
+                                'Correcting a fact doesn’t erase the original conversation or every copy."\n'
+                                '      }\n'
+                                '    ]\n'
+                                '  },\n'
+                                '  {\n'
+                                '    "title": "Connecting your AI",\n'
+                                '    "items": [\n'
+                                '      {\n'
+                                '        "question": "How do I connect my AI?",\n'
+                                '        "answer": "Open Setup and choose your AI for instructions. Paste your '
+                                'private MCP link into its connection settings. Keep that link out of chats. Open '
+                                'a new chat with HODLmind connected. One AI is enough."\n'
+                                '      },\n'
+                                '      {\n'
+                                '        "question": "How do I know it’s working?",\n'
+                                '        "answer": "Setup shows “AI connected” after a successful connection and '
+                                '“Memory activated” after a confirmed save. Try a real decision, then ask about it '
+                                'in a new chat with HODLmind connected. If activation is missing, check that '
+                                'HODLmind is connected to that chat and open “Memory not activating?” in Setup."\n'
+                                '      }\n'
+                                '    ]\n'
+                                '  },\n'
+                                '  {\n'
+                                '    "title": "Living Notes and Night Shift",\n'
+                                '    "items": [\n'
+                                '      {\n'
+                                '        "question": "Where do I find my notes?",\n'
+                                '        "answer": "Open Home in your personal vault for daily recaps and recent '
+                                'notes. Browse folders on the left or search for a note. If your notes are '
+                                'missing, check which vault is open and whether you signed in with the same '
+                                'account."\n'
+                                '      },\n'
+                                '      {\n'
+                                '        "question": "What happens overnight?",\n'
+                                '        "answer": "Night Shift organizes saved conversations into a daily recap '
+                                'and brings forward decisions and open questions. A day without saved chats may '
+                                'have no recap. In Setup, open Manage Living Notes to pause or resume Night Shift. '
+                                'Pausing stops nightly filing. Your existing notes stay available to your '
+                                'connected AI."\n'
+                                '      }\n'
+                                '    ]\n'
+                                '  },\n'
+                                '  {\n'
+                                '    "title": "Vaults and sharing",\n'
+                                '    "items": [\n'
+                                '      {\n'
+                                '        "question": "Which vault can my AI read?",\n'
+                                '        "answer": "Your HODLmind connection uses one vault for Living Notes. '
+                                'Check Living Notes in My account for its name. Opening another vault on your '
+                                'computer doesn’t redirect your AI or Night Shift. A separate connection to a '
+                                'folder or vault can have different access."\n'
+                                '      },\n'
+                                '      {\n'
+                                '        "question": "How do I check who has access?",\n'
+                                '        "answer": "Open the vault menu, then Vault settings → People and access. '
+                                'Check the members and any pending invitations separately. For a shared project, '
+                                'invite people to a separate vault. Keep your own memory link private."\n'
+                                '      }\n'
+                                '    ]\n'
+                                '  },\n'
+                                '  {\n'
+                                '    "title": "Privacy and backups",\n'
+                                '    "items": [\n'
+                                '      {\n'
+                                '        "question": "Who can see my memory?",\n'
+                                '        "answer": "HODLmind uses a privately operated server. Its operator could '
+                                'read what is stored. Your AI provider also processes what you send it. Keep '
+                                'passwords, private keys, recovery phrases and payment details out of chats. Share '
+                                'a vault only with people you trust."\n'
+                                '      },\n'
+                                '      {\n'
+                                '        "question": "How do I take a copy?",\n'
+                                '        "answer": "On the HODLmind website, open My account → Your data and '
+                                'backups → Download my memory. The ZIP includes Essence and note text from synced '
+                                'vaults you own, including those you share. Attachments, local-only folders and '
+                                'vaults owned by others are excluded. Check README.txt for missing items."\n'
+                                '      }\n'
+                                '    ]\n'
+                                '  }\n'
+                                '];\n')]),
+ 'components/vaultStatus.ts': (None,
+                               'dab64b1d56f356e04b62f2a03f67ba81c75759bcc6016d70feb6dadc66e94066',
+                               [(0,
+                                 0,
+                                 '// SPDX-License-Identifier: Apache-2.0\n'
+                                 'import type { VaultRow } from "../lib/vaultRows";\n'
+                                 'import type { SyncStatus } from "../lib/sync/syncManager";\n'
+                                 'export function openOrganization(rows: readonly VaultRow[], active: string | '
+                                 'null) {\n'
+                                 '  const current = rows.filter(r => r.current);\n'
+                                 '  const row = current[0];\n'
+                                 '  return current.length === 1 && row?.kind === "synced" && row.orgId === active '
+                                 '? active : null;\n'
+                                 '}\n'
+                                 'export function vaultStatus(row: VaultRow, active: string | null, enabled: '
+                                 'boolean, status: SyncStatus) {\n'
+                                 '  if (row.kind === "local") return "Local";\n'
+                                 '  if (!row.current) return row.openedAt ? "Last opened " + new '
+                                 'Date(row.openedAt).toLocaleDateString(undefined,{month:"short",day:"numeric"}) : '
+                                 '"Not opened here";\n'
+                                 '  if (row.orgId !== active) return "Open";\n'
+                                 '  if (!enabled) return "Sync off";\n'
+                                 '  switch (status) {\n'
+                                 '    case "synced": return "Synced";\n'
+                                 '    case "read-only": return "Read only";\n'
+                                 '    case "offline": return "Offline";\n'
+                                 '    case "connecting": return "Connecting…";\n'
+                                 '    case "no-access": return "Access lost";\n'
+                                 '    default: return "Check sync";\n'
+                                 '  }\n'
+                                 '}\n')]),
+ 'lib/dashboard/__tests__/host.test.ts': ('ec47a1356ac7ec18a1f9765783396092687caf0b2fe3267fa07fcf6be4b5f0e4',
+                                          '59abdde669a3d3ba19f8bd5a81376d0989299131061adf214ce4617223a1301c',
+                                          [(15,
+                                            16,
+                                            'vi.mock("../../../store", () => ({ useStore: { getState: () => '
+                                            'mocks.state }, readOrgVaults: () => ({personal:"/personal"}) }));\n'),
+                                           (17,
+                                            18,
+                                            'vi.mock("../../sync/docSession", () => ({ syncManager: { registry: { '
+                                            'vaultId: "server-vault", getMapping: () => ({docId:"note"}) } } '
+                                            '}));\n'),
+                                           (149,
+                                            149,
+                                            '\n'
+                                            'describe("HODLmind Home people",()=>{\n'
+                                            '  const '
+                                            'member=(organizationId:string,userId="user")=>({organizationId,userId,user:{id:userId,name:userId}});\n'
+                                            '  const '
+                                            'people=(members:unknown[],switchingVault=false,path="/personal")=>{\n'
+                                            '    synced();\n'
+                                            '    '
+                                            'Object.assign(mocks.state.session!,{activeOrganizationId:"personal"});\n'
+                                            '    Object.assign(mocks.state.vault,{path});\n'
+                                            '    '
+                                            'Object.assign(mocks.state,{members,switchingVault,vaultPresence:[{userId:"guest"}]});\n'
+                                            '    return '
+                                            'dashboardHost(7,"home",()=>{})["vault.people"](undefined);\n'
+                                            '  };\n'
+                                            '  it("withholds names and counts for the previous vault",()=>{\n'
+                                            '    '
+                                            'expect(people([member("shared"),member("shared","guest")])).toBeNull();\n'
+                                            '  });\n'
+                                            '  it("withholds a mismatched folder, missing self and in-progress '
+                                            'switch",()=>{\n'
+                                            '    expect(people([member("personal")],false,"/other")).toBeNull();\n'
+                                            '    expect(people([member("personal","guest")])).toBeNull();\n'
+                                            '    expect(people([member("personal")],true)).toBeNull();\n'
+                                            '  });\n'
+                                            '  it("counts the current user once and ignores foreign presence, '
+                                            'names and duplicate records",()=>{\n'
+                                            '    '
+                                            'expect(people([member("personal"),member("personal"),member("team","guest")])).toEqual({\n'
+                                            '      '
+                                            'shared:false,count:1,online:1,members:[{name:"user",online:true,me:true}]\n'
+                                            '    });\n'
+                                            '  });\n'
+                                            '  it("keeps real collaborators visible on the main vault too",()=>{\n'
+                                            '    '
+                                            'expect(people([member("personal"),member("personal","guest")])).toMatchObject({shared:true,count:2,online:2});\n'
+                                            '  });\n'
+                                            '});\n'
+                                            'it("never attributes an edit from another vault to a guest on '
+                                            'Home",async()=>{\n'
+                                            '  synced();\n'
+                                            '  '
+                                            'Object.assign(mocks.state.session!,{activeOrganizationId:"personal"});\n'
+                                            '  Object.assign(mocks.state.vault,{path:"/personal"});\n'
+                                            '  Object.assign(mocks.state,{\n'
+                                            '    '
+                                            'switchingVault:null,members:[{userId:"user",organizationId:"personal"}],\n'
+                                            '    noteLastEdited:{note:{userId:"guest",name:"Wrong '
+                                            'vault",at:"2026-12-15"}}\n'
+                                            '  });\n'
+                                            '  const rows=await '
+                                            'dashboardHost(7,"home",()=>{})["notes.recent"]({});\n'
+                                            '  expect(rows).toMatchObject([{editedBy:null},{editedBy:null}]);\n'
+                                            '});\n')]),
+ 'lib/dashboard/host.ts': ('95d382d7713700a40c3cb938d535776daf3d63a5240e66eae1863ba1878ec890',
+                           '47a84e88f18464dbfb8fd473b17bb78a902fdf576e00c48cc7d8c211ef59663f',
+                           [(5,
+                             6,
+                             'import { useStore, readOrgVaults } from "../../store";\n'
+                             'import { openRoster } from "../vaultRoster";\n'),
+                            (215,
+                             216,
+                             '      if (!s.syncEnabled) return { shared: false, count: 1, online: 1, members: [] '
+                             '};\n'
+                             '      const roster = orgId && openRoster(s, readOrgVaults());\n'
+                             '      if (!roster) return null;\n'),
+                            (219,
+                             220,
+                             '      const members = roster.map((m) => ({ name: m.user?.name?.trim() || "A member", '
+                             'online: here.has(m.userId), me: m.userId === me }));\n'),
+                            (240,
+                             241,
+                             '      const names = new Map((openRoster(s, readOrgVaults()) ?? []).map((m) => '
+                             '[m.userId, m.user?.name?.trim() || "A member"] as const));\n'),
+                            (245,
+                             246,
+                             '        return { id: n.id, path: n.path, title: n.title, mtime: n.mtime, editedBy: '
+                             'edited?.userId ? names.get(edited.userId) ?? null : null, editedAt: edited?.at ?? '
+                             'null,\n')]),
+ 'lib/hodlmindHome.ts': ('1d649d28034b75ce0e7a4bb0cd19870d5e688e62fc56448e8f0467ac45bc36be',
+                         'b5900931e025881a2cd18067b6b1dadfc689966a983a8f9a5aafd2aad0bc7f35',
+                         [(40,
+                           41,
+                           '    if (!st.members.some((m) => m.organizationId === orgId && m.userId === me && '
+                           '(m.role === "owner" || m.role === "admin"))) return false;\n'),
+                          (68,
+                           69,
+                           '    if (!st.members.some((m) => m.organizationId === orgId && m.userId === me && '
+                           '(m.role === "owner" || m.role === "admin"))) return;\n')]),
+ 'lib/vaultRoster.ts': (None,
+                        '1dc6c332c9bc5247e3eea45387fbf3cdbbe1c65c2ff0ee7c25abe26b78fcfaae',
+                        [(0,
+                          0,
+                          '// SPDX-License-Identifier: Apache-2.0\n'
+                          'import type {Member} from "./api";\n'
+                          'import type {useStore} from "../store";\n'
+                          '\n'
+                          'type Snapshot = Pick<ReturnType<typeof useStore.getState>,\n'
+                          '  "members" | "session" | "vault" | "syncEnabled" | "switchingVault">;\n'
+                          '\n'
+                          'export function membersFor(members: readonly Member[], org: string, me: string) {\n'
+                          '  const found = new Map<string, Member>();\n'
+                          '  for (const m of members) {\n'
+                          '    if (m.organizationId !== org || !m.userId || (m.user?.id && m.user.id !== '
+                          'm.userId)) continue;\n'
+                          '    found.set(m.userId, m);\n'
+                          '  }\n'
+                          '  return found.has(me) ? Array.from(found.values()) : null;\n'
+                          '}\n'
+                          '\n'
+                          '// The folder can open before the active organization and its roster arrive.\n'
+                          '// Unknown membership must never be presented as a verified headcount.\n'
+                          'export function openRoster(s: Snapshot, bindings: Record<string,string>) {\n'
+                          '  const org = s.session?.activeOrganizationId;\n'
+                          '  const me = s.session?.user.id;\n'
+                          '  if (!s.syncEnabled || s.switchingVault || !s.vault?.path || !org || !me ||\n'
+                          '      bindings?.[org] !== s.vault.path) return null;\n'
+                          '  return membersFor(s.members, org, me);\n'
+                          '}\n'
+                          '\n'
+                          'export function rosterKey(s: Snapshot, bindings: Record<string,string>) {\n'
+                          '  const rows = openRoster(s, bindings);\n'
+                          '  return JSON.stringify([s.session?.activeOrganizationId,\n'
+                          '    rows?.map(m => JSON.stringify([m.userId, m.user?.name])).sort()]);\n'
+                          '}\n')]),
+ 'lib/vaultRows.ts': ('176e8279cc1b37cc521b38078500b35cbbfca97744c27dc272609cf917bd47db',
+                      '62f23160743b76f5184d6579d8e3831f9afeab820ce5fa4d4f5d221ee5f066f7',
+                      [(16, 16, '  main?: boolean;\n')]),
+ 'store.ts': ('9b8c5dcc502936f81583e194cb7d13ba5bcc3d1b92bc0ef80b7ddde2b29797ea',
+              '0ba1e796016a4adc1e080238f5b0503f572582d0b6807e6c38a7449d07914953',
+              [(1750, 1750, 'let rosterRequest = 0;\nlet rosterStarted = 0;\n'),
+               (3975,
+                3975,
+                '    const switchId = orgSwitchGen;\n'
+                '    const {serverUrl, session: initial} = get();\n'
+                '    const stale = () => authInitGen !== gen || switchId !== orgSwitchGen ||\n'
+                '      serverUrl !== get().serverUrl || initial?.user.id !== get().session?.user.id;\n'
+                '    const request = ++rosterRequest;\n'),
+               (3977,
+                3977,
+                '      if (stale() || initial?.activeOrganizationId !== get().session?.activeOrganizationId) '
+                'return;\n'),
+               (3986,
+                3988,
+                '        if (stale() || get().session?.activeOrganizationId) return;\n'
+                '        if (refreshed) set({ session: refreshed, members: [], pendingInvitations: [] });\n'),
+               (3989,
+                3990,
+                '      if (stale() || request < rosterStarted) return;\n      rosterStarted = request;\n'),
+               (4016,
+                4018,
+                '        if (stale() || request !== rosterStarted ||\n'
+                '            (get().session?.activeOrganizationId ?? null) !== activeOrgId) return;\n'
+                '        set({\n'
+                '          members: members.filter(m => m.organizationId === activeOrgId),\n'
+                '          pendingInvitations: pendingInvitations.filter(i => i.organizationId === activeOrgId),\n'
+                '          userInvitations\n'
+                '        });\n'),
+               (4131, 4132, '    set({ session, members: [], pendingInvitations: [] });\n'),
+               (4295,
+                4296,
+                '          set({ session: { ...prior, activeOrganizationId: organizationId }, members: [], '
+                'pendingInvitations: [] });\n'),
+               (4304, 4305, '        set({ session: confirmed, members: [], pendingInvitations: [] });\n'),
+               (4318, 4319, '      set({ session, members: [], pendingInvitations: [] });\n')])})
