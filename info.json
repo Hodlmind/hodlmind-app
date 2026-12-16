@@ -1,0 +1,22 @@
+{
+ "version": "0.1.113-hm.113",
+ "built": "2026-12-16T18:36:43Z",
+ "commit": "94381989f6fd601677e73b53e893549cf653196f",
+ "files": [
+  {
+   "file": "HODLmind-mac-apple-chip.dmg",
+   "bytes": 35419998,
+   "sha256": "2dbcf933453bc3ce6fb4d2c49091a5c2e0ad2c9d162a29bdf725fe3d30929084",
+   "version": "0.1.113-hm.113"
+  },
+  {
+   "file": "HODLmind-mac-apple-chip.app.tar.gz",
+   "bytes": 33853456,
+   "sha256": "419f87cad62651fa630f59dbbd4c7ab9ad13d1cd8c830e76c0a7339e299c63de",
+   "version": "0.1.113-hm.113"
+  }
+ ],
+ "file": "HODLmind-mac-apple-chip.dmg",
+ "bytes": 35419998,
+ "sha256": "2dbcf933453bc3ce6fb4d2c49091a5c2e0ad2c9d162a29bdf725fe3d30929084"
+}
