@@ -16,7 +16,7 @@ on:
 
 concurrency:
   group: build-app
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -34,23 +34,17 @@ jobs:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # Recovery build for both Macs. The next standard release regenerates the full matrix.
+    # Apple silicon recovery build on an Intel host. The next standard release regenerates the full matrix.
     strategy:
       fail-fast: false
       matrix:
         include:
           - key: mac-apple-chip
             label: Mac app (Apple chip)
-            os: macos-26
+            os: macos-26-intel
             target: aarch64-apple-darwin
             bundles: app,dmg
             out: HODLmind-mac-apple-chip.dmg
-          - key: mac-intel
-            label: Mac app (Intel)
-            os: macos-26-intel
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-            out: HODLmind-mac-intel.dmg
     defaults:
       run:
         shell: bash

@@ -1,8 +1,5 @@
-name: Retry unassigned Mac builds for run 11
+name: Retry unassigned Mac builds for the Apple silicon recovery release
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/mac-retry-182.yml']
   schedule:
     - cron: '43 */3 * * *'
 permissions:
@@ -18,18 +15,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Check run 11 and retry only Mac capacity cancellations
+      - name: Check the Apple silicon recovery build and retry only Mac capacity cancellations
         env:
           GH_TOKEN: ${{ github.token }}
         shell: python
         run: |
           """Retry only hosted Mac capacity cancellations in the approved Mac-only run."""
-          import datetime, json, subprocess
+          import datetime, json, os, subprocess
 
           ROOT = 'repos/Hodlmind/hodlmind-app/actions'
-          RUN = ROOT + '/runs/49639681121'
-          SHA = '76e457dbccdfac95b07b11152404171349c04577'
-          TARGETS = {'Mac app (Intel)', 'Mac app (Apple chip)'}
+          SHA = os.environ['GITHUB_SHA']
+          TARGETS = {'Mac app (Apple chip)'}
           HANDOFF = 'Hand the apps to our own server'
           SELF = ROOT + '/workflows/mac-retry-182.yml/disable'
 
@@ -42,13 +38,21 @@ jobs:
               api(SELF, 'PUT')
 
           def main():
+              latest = api(ROOT + '/workflows/build-app.yml/runs?per_page=1&branch=main')['workflow_runs']
+              if not latest or latest[0]['head_sha'] != SHA or latest[0]['event'] != 'push':
+                  return stop('Release replaced or no matching push.')
+              RUN = ROOT + '/runs/' + str(int(latest[0]['id']))
               run = api(RUN)
+              source = api('repos/Hodlmind/hodlmind-app/commits/' + SHA)
+              if ([x['sha'] for x in source['parents']] != ['d477cf892e07b3a12a93b4b75e5ed32bd14f34ed']
+                  or {x['filename'] for x in source['files']} != {'.github/workflows/build-app.yml','.github/workflows/mac-retry-182.yml'}):
+                  return stop('Not the intended recovery commit.')
               if run['head_sha'] != SHA or run['path'] != '.github/workflows/build-app.yml' or run['head_branch'] != 'main':
                   return stop('Release mismatch.')
               if run['status'] != 'completed':
                   return print('Already queued or running.')
               if run['conclusion'] == 'success':
-                  return stop('Both Macs and handoff completed.')
+                  return stop('Apple silicon and handoff completed.')
               latest = api(ROOT + '/workflows/build-app.yml/runs?per_page=1&branch=main')['workflow_runs']
               if not latest or latest[0]['id'] != run['id']:
                   return stop('Newer release or unexpected run.')
@@ -60,7 +64,7 @@ jobs:
               if age('created_at') >= datetime.timedelta(days=30):
                   return stop('GitHub rerun window expired.')
               jobs = api(RUN + '/jobs?filter=latest')['jobs']
-              if len(jobs) != 3 or {j['name'] for j in jobs} != TARGETS | {HANDOFF}:
+              if len(jobs) != 2 or {j['name'] for j in jobs} != TARGETS | {HANDOFF}:
                   return stop('Unexpected job list.')
               retry = []
               for job in jobs:
@@ -68,7 +72,7 @@ jobs:
                       return stop('Unexpected job state.')
                   if job['name'] == HANDOFF or job['conclusion'] == 'success':
                       continue
-                  if job['conclusion'] != 'cancelled' or job.get('runner_id') or job.get('runner_name') or job.get('steps'):
+                  if job.get('labels') != ['macos-26-intel'] or job['conclusion'] != 'cancelled' or job.get('runner_id') or job.get('runner_name') or job.get('steps'):
                       return stop('A Mac job actually started or needs review.')
                   annotations = api('repos/Hodlmind/hodlmind-app/check-runs/' + str(job['id']) + '/annotations')
                   if not any('job was not acquired by runner of type hosted' in a['message'].lower() for a in annotations):
@@ -81,8 +85,10 @@ jobs:
               current = api(RUN)
               if current['status'] != 'completed' or current['run_attempt'] != run['run_attempt']:
                   return print('Another retry already requested.')
-              path = RUN + '/rerun' if len(retry)==2 else ROOT + '/jobs/' + str(retry[0]) + '/rerun'
+              path = ROOT + '/jobs/' + str(retry[0]) + '/rerun'
               print('Retrying', len(retry), 'unassigned Mac job(s) and their handoff.', flush=True)
+              if api('repos/Hodlmind/hodlmind-app/commits/main')['sha'] != SHA:
+                  return stop('Main changed.')
               api(path, 'POST')
 
           if __name__ == '__main__':
