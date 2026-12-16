@@ -43,7 +43,7 @@ jobs:
             label: Mac app (Apple chip)
             os: macos-26-intel
             target: aarch64-apple-darwin
-            bundles: app,dmg
+            bundles: app
             out: HODLmind-mac-apple-chip.dmg
     defaults:
       run:
@@ -244,6 +244,20 @@ jobs:
           path: linux-repack.log
           if-no-files-found: ignore
           retention-days: 30
+
+      - name: Create and verify the Apple silicon disk image
+        working-directory: source/app/apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle
+        run: |
+          set -euo pipefail
+          app=macos/HODLmind.app
+          codesign --verify --deep --strict "$app"
+          stage=$(mktemp -d "$RUNNER_TEMP/hodlmind-dmg.XXXXXXXX")
+          ditto "$app" "$stage/HODLmind.app"
+          ln -s /Applications "$stage/Applications"
+          mkdir -p dmg
+          image="$PWD/dmg/HODLmind.dmg"
+          hdiutil create -fs HFS+ -volname HODLmind -srcfolder "$stage" -format UDZO "$image"
+          hdiutil verify "$image"
 
       - name: Check the Mac result carries our name and not theirs
         if: runner.os == 'macOS'

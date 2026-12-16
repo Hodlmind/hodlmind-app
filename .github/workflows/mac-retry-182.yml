@@ -44,7 +44,7 @@ jobs:
               RUN = ROOT + '/runs/' + str(int(latest[0]['id']))
               run = api(RUN)
               source = api('repos/Hodlmind/hodlmind-app/commits/' + SHA)
-              if ([x['sha'] for x in source['parents']] != ['d477cf892e07b3a12a93b4b75e5ed32bd14f34ed']
+              if ([x['sha'] for x in source['parents']] != ['142822edff4e94a1a63fd479e83536b67bd8885a']
                   or {x['filename'] for x in source['files']} != {'.github/workflows/build-app.yml','.github/workflows/mac-retry-182.yml'}):
                   return stop('Not the intended recovery commit.')
               if run['head_sha'] != SHA or run['path'] != '.github/workflows/build-app.yml' or run['head_branch'] != 'main':
