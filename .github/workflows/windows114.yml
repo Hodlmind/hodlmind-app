@@ -1,0 +1,102 @@
+name: HODLmind Windows 114 release
+on:
+  push:
+    branches: [build-114-windows]
+permissions:
+  contents: read
+concurrency:
+  group: build-app
+  cancel-in-progress: false
+env:
+  VITE_SERVER_URL: https://notes.hodlmind.org
+  VITE_DEEP_LINK_SCHEME: hodlmind
+  PYTHONUTF8: '1'
+jobs:
+  windows:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve the reviewed source line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - name: Fetch the HODLmind build files
+        uses: actions/checkout@v4
+        with:
+          path: ours
+          persist-credentials: false
+      - name: Fetch the same upstream source as Mac 114
+        uses: actions/checkout@v4
+        with:
+          repository: Hodlmind/baalda
+          ref: f80b6b5a54d53289e42639998090e158a2f3877a
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reproduce and verify 1045 files
+        run: python -I -X utf8 ours/pc114/prepare.py
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: source/app/package.json
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+      - name: Set up Rust and locked dependencies
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.100.1
+          cd source/app
+          pnpm --filter desktop... install --frozen-lockfile --ignore-scripts
+      - name: Check updater retries and the Home, graph and sign-in fixes
+        working-directory: source/app/apps/desktop
+        run: >-
+          pnpm exec vitest run src/lib/__tests__/autoUpdate.test.ts
+          src/lib/__tests__/registryListingTimeout.test.ts
+          src/lib/auth/__tests__/authManager.test.ts
+          src/lib/graph/ --maxWorkers 2
+      - name: Build HODLmind 114
+        working-directory: source/app/apps/desktop
+        run: |
+          pnpm tauri icon ../../../../ours/app/assets/icon-1024.png
+          pnpm tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.hodlmind.conf.json --bundles nsis -- --locked
+      - name: Check the HODLmind service, dashboard and compiled assets
+        run: python -I -X utf8 ours/pc114/check-web.py source/app/apps/desktop
+      - name: Install and check the app stays responsive on Windows
+        shell: pwsh
+        run: ./ours/pc114/test-win.ps1
+      - name: Package the same installer that passed the launch test
+        run: |
+          set -euo pipefail
+          builds=(source/app/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe)
+          test "${#builds[@]}" = 1
+          python -I -X utf8 ours/pc114/pack-windows.py "${builds[0]}" handover
+      - name: Pass only Windows to the existing update service
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Hodlmind/hodlmind-app
+          test "$GITHUB_REF" = refs/heads/build-114-windows
+          cd handover
+          git init -q -b app-builds
+          git remote add origin https://github.com/Hodlmind/hodlmind-app.git
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin refs/heads/app-builds
+          parent=$(git rev-parse FETCH_HEAD)
+          test "$parent" = a013221884b3b88d05848699af6c3737517429b6
+          git add -- HODLmind-windows-setup.exe info.json
+          test "$(git ls-files)" = "$(printf '%s\n' HODLmind-windows-setup.exe info.json)"
+          test "$(git show :HODLmind-windows-setup.exe | sha256sum | cut -d' ' -f1)" = "$(printf '%s' "$TESTED_SHA256" | tr 'A-F' 'a-f')"
+          tree=$(git write-tree)
+          commit=$(git -c user.name=HODLmind -c user.email=build@hodlmind.org commit-tree "$tree" -p "$parent" -m "Windows 114 from $GITHUB_SHA")
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push -q origin "$commit:refs/heads/app-builds"
+          echo "Windows 114 handoff $commit" >> "$GITHUB_STEP_SUMMARY"

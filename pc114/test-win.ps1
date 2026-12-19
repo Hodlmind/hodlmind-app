@@ -3,6 +3,7 @@ $folder = Join-Path $env:GITHUB_WORKSPACE 'source/app/apps/desktop/src-tauri/tar
 $setups = @(Get-ChildItem -LiteralPath $folder -File -Filter '*-setup.exe')
 if ($setups.Count -ne 1) { throw 'Expected one Windows installer' }
 $setup = $setups[0]
+$testedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup.FullName).Hash
 $dest = Join-Path $env:RUNNER_TEMP 'HODLmind114'
 if (Test-Path -LiteralPath $dest) { throw 'Test install folder in use' }
 $proc = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$dest" -PassThru
@@ -28,4 +29,4 @@ try {
 } finally {
   if (!$p.HasExited) { $null=$p.CloseMainWindow() }
 }
-Write-Host 'No Windows handoff. Publisher signature and a Smart App Control test are pending.'
+Add-Content -LiteralPath $env:GITHUB_ENV -Value "TESTED_SHA256=$testedHash" -Encoding utf8
