@@ -1,17 +1,13 @@
 {
- "built": "2026-12-19T03:19:47Z",
+ "built": "2026-12-19T04:53:54Z",
  "version": "0.1.113-hm.114",
- "commit": "5b36dae406e55bcf9eae18d7e2b7bb848860d350",
+ "commit": "c147c21282efcb50f895f3d65841f8081a71ed7c",
  "files": [
   {
-   "file": "HODLmind-linux.AppImage",
-   "sha256": "364c7103719efbb07f2b2f8c01efc1c57914f234ee26723bb41f32e860c02ca3",
-   "bytes": 110844408,
-   "version": "0.1.113-hm.114",
-   "parts": [
-    "HODLmind-linux.AppImage.part01",
-    "HODLmind-linux.AppImage.part02"
-   ]
+   "file": "HODLmind-windows-setup.exe",
+   "sha256": "fedfb4de8a5961ce8be7be591a4c879ac14915b97c78c8528a8203e45e6bc5dd",
+   "bytes": 33185538,
+   "version": "0.1.113-hm.114"
   }
  ]
 }
