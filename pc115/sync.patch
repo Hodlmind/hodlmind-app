@@ -1,0 +1,571 @@
+--- a/src/lib/bridge/adapter.ts
++++ b/src/lib/bridge/adapter.ts
+@@ -91,6 +91,14 @@
+     // The server's text is about to win over bytes another app wrote. No copy
+     // is kept (decided 2026-11-19: nothing goes to .context/trash); the
+     // reconnect summary still says so, so it is never a silent overwrite.
++    saveSyncConflict: async (path, content) => {
++      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
++      const detail = await ipc.writeTrashCopy(path, stamp, content, epoch);
++      if (!detail) throw new Error("Could not preserve the local edit");
++      reconcileReport.record({ kind: "conflictKeptServer", path, detail });
++      toast('Two edits overlapped in "' + baseName(path) + '". A local recovery copy was saved.', "neutral");
++      return detail;
++    },
+     saveRecoveryCopy: async (path, _content) => {
+       // A caller that knows WHY the server won (the one-step create merge)
+       // claimed this path: one entry, its kind, never a second generic one.
+--- a/src/lib/bridge/diff.ts
++++ b/src/lib/bridge/diff.ts
+@@ -11,7 +11,35 @@
+ /** Minimal char-level diff from `oldText` to `newText`. */
+ export function computeDiff(oldText: string, newText: string): Diff[] {
+   const dmp = new diff_match_patch();
+-  return dmp.diff_main(oldText, newText) as Diff[];
++  const raw = dmp.diff_main(oldText, newText) as Diff[];
++  // A UTF-16 diff may match just the high surrogate of two different emoji.
++  // Y.Text must receive each complete code point in a single operation.
++  if (!raw.some(([, text]) => /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(text))) return raw;
++  const result: Diff[] = [];
++  let removed = "", added = "";
++  function flush() {
++    if (removed) result.push([DIFF_DELETE, removed]);
++    if (added) result.push([DIFF_INSERT, added]);
++    removed = added = "";
++  }
++  for (const [op, part] of raw) {
++    if (op === DIFF_DELETE) removed += part;
++    else if (op === DIFF_INSERT) added += part;
++    else {
++      const start = /^[\uDC00-\uDFFF]/.test(part) ? 1 : 0;
++      const end = part.length - (/[\uD800-\uDBFF]$/.test(part) ? 1 : 0);
++      removed += part.slice(0, start);
++      added += part.slice(0, start);
++      if (start < end) {
++        flush();
++        result.push([DIFF_EQUAL, part.slice(start, end)]);
++      }
++      removed += part.slice(end);
++      added += part.slice(end);
++    }
++  }
++  flush();
++  return result;
+ }
+ 
+ /**
+@@ -46,52 +74,3 @@
+     }
+   }
+ }
+-
+-/** Shortest pull insertion stripped from a disk hunk that merely CONTAINS it
+- *  (an exact whole-hunk match is always stripped). Shorter fragments are too
+- *  likely to be a coincidental part of a genuine external edit. */
+-const MIN_STRIPPED_PULL_INSERT = 8;
+-
+-/**
+- * Remove from a pre-pull → file diff the text the pull already delivered.
+- *
+- * `preToFile` is diffed against the doc as it was BEFORE the pull. When the
+- * file already holds the server's newer text, every peer insertion shows up
+- * here as an insert of its own, and applying it would type the peer's text a
+- * second time under this device's client id. So:
+- *  - `liveToFile` has no inserts ⇒ the file brings nothing the live doc lacks:
+- *    keep only the deletions (deleting an item twice is harmless in a CRDT);
+- *  - otherwise strip each pull insertion (`preToLive`'s inserts) out of the
+- *    insert hunk that carries it, keeping the genuinely new bytes.
+- * A diff with nothing of the pull in it is returned as it was.
+- */
+-export function withoutPullInsertions(
+-  preToFile: Diff[],
+-  preToLive: Diff[],
+-  liveToFile: Diff[],
+-): Diff[] {
+-  if (!liveToFile.some(([op]) => op === DIFF_INSERT)) {
+-    return preToFile.filter(([op]) => op !== DIFF_INSERT);
+-  }
+-  const pulled = preToLive.filter(([op]) => op === DIFF_INSERT).map(([, t]) => t);
+-  if (pulled.length === 0) return preToFile;
+-  const out: Diff[] = [];
+-  for (const [op, data] of preToFile) {
+-    if (op !== DIFF_INSERT) {
+-      out.push([op, data]);
+-      continue;
+-    }
+-    let rest = data;
+-    for (let i = 0; i < pulled.length && rest.length > 0; i++) {
+-      const s = pulled[i];
+-      if (s.length === 0) continue;
+-      if (s !== rest && s.length < MIN_STRIPPED_PULL_INSERT) continue;
+-      const at = rest.indexOf(s);
+-      if (at < 0) continue;
+-      rest = rest.slice(0, at) + rest.slice(at + s.length);
+-      pulled[i] = ""; // each pull insertion is consumed once
+-    }
+-    if (rest.length > 0) out.push([DIFF_INSERT, rest]);
+-  }
+-  return out;
+-}
+--- a/src/lib/bridge/noteBridge.ts
++++ b/src/lib/bridge/noteBridge.ts
+@@ -9,7 +9,8 @@
+ import { DIFF_EQUAL } from "diff-match-patch";
+ import * as Y from "yjs";
+ import { isBlankTruncation } from "./blankFile";
+-import { applyDiff, changeRatio, computeDiff, withoutPullInsertions } from "./diff";
++import { mergePullLines } from "./pullLines";
++import { applyDiff, changeRatio, computeDiff } from "./diff";
+ import { markLocalEdit } from "./localEdits";
+ import { isReadOnlyDoc, readOnlyCopyKeeper } from "./readOnlyDocs";
+ import {
+@@ -23,6 +24,7 @@
+ } from "./types";
+ 
+ export class NoteBridge {
++  private conflictPending = false;
+   /** Disk input already merged with a racing peer edit, until the combined
+    * result reaches disk. A queued watcher read of that same input is no edit. */
+   private pendingMergedFileHash: string | null = null;
+@@ -697,13 +699,12 @@
+     this.ingestDirty = false;
+ 
+     if (base) {
+-      // The post-pull reconcile: the base is fixed (the pre-pull state), so the
+-      // file is diffed against THAT and replayed on a branch of it, whatever
+-      // the pull and any later transaction did to the live doc.
++      // Retain the common ancestor for the line merge. Rebase the branch
++      // onto the latest pulled state before replaying compatible edits.
+       const branch = new Y.Doc();
+       Y.applyUpdate(branch, base);
+       try {
+-        return await this.mergeDiskRead(() => branch, () => {}, this.everHadContent, true);
++        return await this.mergeDiskRead(() => branch, () => {}, this.everHadContent);
+       } finally {
+         branch.destroy();
+       }
+@@ -736,7 +737,6 @@
+     getBaseline: () => Y.Doc,
+     stopTracking: () => void,
+     hadContent: boolean,
+-    fixedBase = false,
+   ): Promise<boolean> {
+     let fileText: string;
+     try {
+@@ -775,6 +775,11 @@
+     // Every refusal below still SAW these bytes; the doc either holds them, is
+     // meant to replace them, or was merged with them.
+     this.observe(fileHash);
++    if (this.conflictPending) {
++      if (fileText !== this.text.toString()) return this.keepConflict(fileText, fileHash);
++      this.conflictPending = false;
++      this.clearWriteFailure();
++    }
+     if (fileHash === this.lastWrittenHash || fileHash === this.pendingMergedFileHash) {
+       return false; // our own write or an already-merged disk input
+     }
+@@ -878,33 +883,20 @@
+       return false;
+     }
+ 
+-    let diffs = computeDiff(current, fileText);
+-    if (fixedBase) {
+-      // The mirror image of "never re-diff older file bytes against newly
+-      // arrived peer content": never diff a file that ALREADY holds the
+-      // peer's content against a base that lacks it. After a pull the file
+-      // may carry the server's text (written by the read-only rebase, a cold
+-      // apply or bootstrap) while the live doc also holds a local op the
+-      // server never took (a read-only socket drops it). The file then equals
+-      // neither the live doc, the pre-pull doc nor the disk base, and the
+-      // pre-pull → file diff re-inserts every peer insertion under this
+-      // device's client id: the note grows nested copies of itself on each
+-      // pull. Keep only what the file adds beyond what the pull delivered.
+-      const live = this.text.toString();
+-      diffs = withoutPullInsertions(
+-        diffs,
+-        computeDiff(current, live),
+-        computeDiff(live, fileText),
+-      );
+-      if (!diffs.some(([op]) => op !== DIFF_EQUAL)) {
+-        // Nothing of the file's own is left: it is behind the doc. Write the
+-        // doc out instead of merging.
+-        this.lastWrittenHash = fileHash;
+-        this.scheduleEgest();
+-        return false;
+-      }
+-    }
+-    const ratio = changeRatio(diffs, current.length, fileText.length);
++    // Plan once before measuring churn and again if a transaction arrives
++    // while the recovery snapshot is being saved. Never diff the file against
++    // an edit that came in after the read.
++    const plan = (live: string) => current === live ? fileText : mergePullLines(current, live, fileText);
++    let diffBase = this.text.toString();
++    let wanted = plan(diffBase);
++    if (wanted === null) return this.keepConflict(fileText, fileHash);
++    let diffs = computeDiff(diffBase, wanted);
++    if (!diffs.some(([op]) => op !== DIFF_EQUAL)) {
++      this.lastWrittenHash = fileHash;
++      this.scheduleEgest();
++      return false;
++    }
++    const ratio = changeRatio(diffs, diffBase.length, wanted.length);
+ 
+     if (ratio > this.cfg.largeDiffRatio) {
+       // A coarse whole-file rewrite (e.g. an AI edit) can merge badly against a
+@@ -937,14 +929,30 @@
+       this.lastWrittenHash = fileHash;
+       return false;
+     }
++    if (this.text.toString() !== diffBase) {
++      diffBase = this.text.toString();
++      wanted = plan(diffBase);
++      if (wanted === null) return this.keepConflict(fileText, fileHash);
++      if (wanted === diffBase) {
++        this.lastWrittenHash = fileHash;
++        this.scheduleEgest();
++        return false;
++      }
++      diffs = computeDiff(diffBase, wanted);
++    }
+     stopTracking();
+     const target = getBaseline();
++    if (target !== this.doc) {
++      // No await after this point. Apply only changes relative to the latest
++      // state. Old text can look identical but have entirely different IDs.
++      Y.applyUpdate(target, Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(target)));
++      if (target.getText("content").toString() !== diffBase) return this.keepConflict(fileText, fileHash);
++    }
+     const vector = target === this.doc ? null : Y.encodeStateVector(target);
+     target.transact(() => {
+       applyDiff(target.getText("content"), diffs);
+     }, ORIGIN_DISK);
+-    // `target` now reads exactly the file: the three-way base for a later
+-    // stale write (the branch's ops are all merged into the live doc below).
++    // Record a disk base only if the merged branch actually equals the file.
+     this.observe(fileHash, this.stateIfText(fileText, target));
+     if (vector) {
+       Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(target, vector), ORIGIN_DISK);
+@@ -1014,8 +1022,40 @@
+     });
+   }
+ 
++  // For genuinely ambiguous edits the live version stays in the document.
++  // Keep the on-disk version in local recovery, bound to the same vault. No
++  // disk replacement is allowed until the copy is durably acknowledged.
++  private async keepConflict(file: string, hash: string): Promise<boolean> {
++    this.conflictPending = true;
++    try {
++      if (!(await this.io.saveSyncConflict?.(this._path, file))) {
++        throw new Error("Local recovery copy unavailable");
++      }
++    } catch (e) {
++      this.reportError(e, "sync:conflict");
++      this.egestFailures++;
++      this.io.onWriteFailed?.(this._path, e, this.egestFailures);
++      if (!this.destroyed && this.ingestTimer == null) {
++        this.ingestDirty = true;
++        const delay = Math.min(this.cfg.egestRetryMaxMs,
++          this.cfg.egestRetryBaseMs * 2 ** Math.max(0, this.egestFailures - 1));
++        this.ingestTimer = this.setT(() => {
++          this.ingestTimer = null;
++          void this.drainIngest();
++        }, delay);
++      }
++      return false;
++    }
++    if (this.destroyed) return false;
++    this.conflictPending = false;
++    this.lastWrittenHash = hash;
++    this.scheduleEgest();
++    return false;
++  }
++
+   private async runEgest(): Promise<void> {
+     if (this.destroyed) return;
++    if (this.conflictPending) return;
+     const content = this.text.toString();
+     // Data-loss guard: a doc that has never held content this session is either
+     // un-hydrated or bound to the wrong doc_id. Writing its emptiness would wipe
+@@ -1078,6 +1118,7 @@
+       }
+     }
+     // Compare-and-swap (#216): only replace the bytes this bridge last saw.
++    if (this.conflictPending || this.text.toString() !== content) return;
+     const blind = this.blindNextWrite;
+     this.blindNextWrite = false;
+     const expected = blind ? null : (this.observed?.hash ?? null);
+--- /dev/null
++++ b/src/lib/bridge/pullLines.ts
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: Apache-2.0
++import { diff_match_patch } from "diff-match-patch";
++
++type Edit = { start: number; end: number; text: string };
++
++// A token is one complete line, including its original line ending. Use a
++// shared dictionary, so repeated phrases at unrelated offsets cannot be
++// treated as evidence that another writer already inserted an edit.
++function changes(base: string, value: string): Edit[] {
++  const list: Edit[] = [];
++  let at = 0;
++  for (const [op, text] of new diff_match_patch().diff_main(base, value, false)) {
++    if (op !== 0) {
++      const prior = list[list.length - 1];
++      const edit = prior?.end === at ? prior : { start: at, end: at, text: "" };
++      if (edit !== prior) list.push(edit);
++      if (op < 0) edit.end += text.length;
++      else edit.text += text;
++    }
++    if (op <= 0) at += text.length;
++  }
++  return list;
++}
++
++// Plan against the *current* server text when the line edits can be reconciled
++// without guessing which version of a line should win. An MCP save can replace
++// a whole Y.Text range, even though almost every line is unchanged.
++export function mergePullLines(base: string, live: string, file: string): string | null {
++  if (!base || !live || !file || base === live) return null;
++  // Independent insertions at opposite edges of one line have exact anchors.
++  if (!base.includes("\n")) {
++    if (live.endsWith(base) && file.startsWith(base) && !live.startsWith(base) && !file.endsWith(base))
++      return live + file.slice(base.length);
++    if (file.endsWith(base) && live.startsWith(base) && !file.startsWith(base) && !live.endsWith(base))
++      return file + live.slice(base.length);
++  }
++  const ids = new Map<string, string>();
++  const lines: string[] = [];
++  function encode(value: string): string {
++    const out: string[] = [];
++    for (const match of value.matchAll(/[^\n]*\n|[^\n]+$/g)) {
++      if (out.length >= 50000 || lines.length >= 50000) return "";
++      const line = match[0];
++      let id = ids.get(line);
++      if (!id) {
++        id = String.fromCharCode(lines.length + 1);
++        ids.set(line, id);
++        lines.push(line);
++      }
++      out.push(id);
++    }
++    return out.join("");
++  }
++  const a = encode(base), b = encode(live), c = encode(file);
++  if (!a || !b || !c) return null;
++  const edits = [...changes(a, b), ...changes(a, c)].sort((x, y) => x.start - y.start);
++  let cursor = 0;
++  const out: string[] = [];
++  for (let i = 0; i < edits.length; i++) {
++    const left = edits[i];
++    if (left.start < cursor) return null;
++    let text = left.text;
++    const right = edits[i + 1];
++    if (right && right.start === left.start) {
++      if (left.end !== right.end) return null;
++      i++;
++      if (left.text === right.text) {
++        // Same replacement at the same position. Keep it exactly once.
++      } else if (left.text && (right.text.startsWith(left.text) || right.text.endsWith(left.text))) {
++        text = right.text;
++      } else if (right.text && (left.text.startsWith(right.text) || left.text.endsWith(right.text))) {
++        text = left.text;
++      } else if (left.start === a.length && base.endsWith("\n") &&
++                 live.endsWith("\n") && file.endsWith("\n")) {
++        // Two independent appends. Only join when they share no nonblank line.
++        const present = new Set(left.text);
++        if ([...right.text].some(id => present.has(id) && lines[id.charCodeAt(0) - 1].trim())) return null;
++        text += right.text;
++      } else return null;
++    }
++    out.push(a.slice(cursor, left.start), text);
++    cursor = left.end;
++  }
++  out.push(a.slice(cursor));
++  return Array.from(out.join(""), id => lines[id.charCodeAt(0) - 1]).join("");
++}
+--- a/src/lib/bridge/types.ts
++++ b/src/lib/bridge/types.ts
+@@ -106,6 +106,8 @@
+    * be the only thing that ever happened to them.
+    */
+   saveRecoveryCopy?(path: string, content: string): Promise<string | null>;
++  /** A real durable copy, not merely a notification, before resolving a conflict. */
++  saveSyncConflict?(path: string, content: string): Promise<string>;
+   /** Optional: re-index a written file if `writeFileAtomic` doesn't itself. */
+   reindex?(path: string): Promise<void> | void;
+   /** Optional error sink (defaults to console.error). */
+--- /dev/null
++++ b/src/lib/bridge/__tests__/pullLines.test.ts
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: Apache-2.0
++import { it, expect } from "vitest";
++import * as Y from "yjs";
++import { NoteBridge } from "../noteBridge";
++import { makeHarness } from "./helpers";
++import { ORIGIN_REMOTE } from "../types";
++import { mergePullLines } from "../pullLines";
++
++const middle = Array.from({length: 35}, (_,i) => "Unchanged paragraph " + i + ".\n\n").join("");
++const first = "2026-12-18\n\n# Notebook\n\n";
++const base = first + "Travel is pending.\n\n" + middle + "## History\n\n";
++const updated = "Travel confirmed.\n\nDetails saved.\n\n";
++const history = "## History\n\n";
++const peer = first + updated + middle + history + "- Confirmed travel.\n";
++const added = "2026-12-19\n\n# Notebook\n\nCheck our flight details. Café 🌙\n\n";
++const desired = added + updated + middle + history + "- Confirmed travel.\n- Added a reminder.\n";
++
++for (const shared of [true, false]) {
++  it("preserves complete paragraphs across a large server replacement and restart, shared history " + shared, async () => {
++    const file = shared ? desired : desired.replace("- Confirmed travel.\n", "");
++    const { io, fs, persistence } = makeHarness({ "notes.md": file });
++    const server = new Y.Doc();
++    const t = server.getText("content");
++    t.insert(0, base);
++    await persistence.appendUpdate("a", Y.encodeStateAsUpdate(server));
++    // One server write corrects a paragraph and appends a history line.
++    server.transact(() => {
++      t.delete(first.length, base.length - first.length);
++      t.insert(first.length, peer.slice(first.length));
++    });
++    for (let pass = 0; pass < 2; pass++) {
++      const bridge = await NoteBridge.open(io, { docId: "a", path: "notes.md", seedFromFile: false });
++      Y.applyUpdate(bridge.doc, Y.encodeStateAsUpdate(server), ORIGIN_REMOTE);
++      await bridge.reconcileAfterPull();
++      await bridge.flushEgest();
++      await bridge.whenPersisted();
++      Y.applyUpdate(server, Y.encodeStateAsUpdate(bridge.doc));
++      expect(bridge.serialize()).toBe(desired);
++      expect(fs.get("notes.md")).toBe(desired);
++      expect(t.toString()).toBe(desired);
++      bridge.destroy();
++    }
++    server.destroy();
++  });
++}
++it("retains repeated words at unrelated positions", () => {
++  expect(mergePullLines("a\nb\nc\n", "repeat\nb\nc\n", "a\nb\nrepeat\n")).toBe("repeat\nb\nrepeat\n");
++});
++it("does not guess between conflicting changes to the same line", () => {
++  expect(mergePullLines("a\nb\n","a\nfirst\n","a\nsecond\n")).toBeNull();
++});
++it("keeps server-only edits, CRLF, Unicode and the last line ending", () => {
++  expect(mergePullLines("A\r\nB\r\nC","🛫\r\nB\r\nC","A\r\nB\r\n🌴")).toBe("🛫\r\nB\r\n🌴");
++});
++
++it("does not strip a digit inserted independently on another line", async () => {
++  const original = "Day 18\n\nTitle\n\nBatch 1\n";
++  const file = "Day 19\n\nTitle\n\nBatch 1\n";
++  const { io, fs, persistence } = makeHarness({ "note.md": file });
++  const server = new Y.Doc();
++  const text = server.getText("content");
++  text.insert(0, original);
++  await persistence.appendUpdate("n", Y.encodeStateAsUpdate(server));
++  const bridge = await NoteBridge.open(io, {docId:"n", path:"note.md", seedFromFile:false});
++  text.insert(original.length - 1, "9");
++  Y.applyUpdate(bridge.doc, Y.encodeStateAsUpdate(server), ORIGIN_REMOTE);
++  await bridge.reconcileAfterPull();
++  await bridge.flushEgest();
++  expect(fs.get("note.md")).toBe("Day 19\n\nTitle\n\nBatch 19\n");
++  bridge.destroy();
++  server.destroy();
++});
++
++it("reconnects two clients after a server rewrite and an independent disk edit", async () => {
++  const a = makeHarness({ "a.md": base });
++  const b = makeHarness({ "b.md": base });
++  const first = await NoteBridge.open(a.io,{docId:"u",path:"a.md",seedFromFile:true});
++  const seed = Y.encodeStateAsUpdate(first.doc);
++  await b.persistence.appendUpdate("u",seed);
++  const second = await NoteBridge.open(b.io,{docId:"u",path:"b.md",seedFromFile:false});
++  await second.reconcileAfterPull();
++  second.destroy();
++  const start = base.indexOf("Travel is pending.");
++  first.edit(t => {
++    t.delete(start, t.length - start);
++    t.insert(start, peer.slice(start));
++  });
++
++  b.fs.externalWrite("b.md",desired.replace("- Confirmed travel.\n",""));
++  const back = await NoteBridge.open(b.io,{docId:"u",path:"b.md",seedFromFile:false});
++  back.applyRemote(Y.encodeStateAsUpdate(first.doc));
++  await back.reconcileAfterPull();
++  first.applyRemote(Y.encodeStateAsUpdate(back.doc));
++  await Promise.all([first.flushEgest(),back.flushEgest(),back.whenPersisted(),first.whenPersisted()]);
++  expect(a.fs.get("a.md")).toBe(desired);
++  expect(b.fs.get("b.md")).toBe(desired);
++  for (const client of [first, back]) client.destroy();
++  const aa=await NoteBridge.open(a.io,{docId:"u",path:"a.md",seedFromFile:false});
++  const bb=await NoteBridge.open(b.io,{docId:"u",path:"b.md",seedFromFile:false});
++  aa.applyRemote(Y.encodeStateAsUpdate(bb.doc));
++  bb.applyRemote(Y.encodeStateAsUpdate(aa.doc));
++  await Promise.all([aa.reconcileAfterPull(),bb.reconcileAfterPull()]);
++  expect(aa.serialize()).toBe(desired);
++  expect(bb.serialize()).toBe(desired);
++  aa.destroy(); bb.destroy();
++});
++
++for (const failure of [false,true]) {
++  it("preserves conflicting local and remote lines before replacing disk, failure " + failure, async () => {
++    const local = "Budget: revised locally\n";
++    const remote = "Budget: revised remotely\n";
++    const { io, fs, persistence } = makeHarness({ "a.md":local });
++    const server = new Y.Doc();
++    const text=server.getText("content");
++    text.insert(0,"Budget: draft\n");
++    await persistence.appendUpdate("u",Y.encodeStateAsUpdate(server));
++    const client = await NoteBridge.open(io,{docId:"u",path:"a.md",seedFromFile:false});
++    text.delete(0,text.length);
++    text.insert(0,remote);
++    client.applyRemote(Y.encodeStateAsUpdate(server));
++    let blocked=failure;
++    const copies:string[]=[];
++    io.saveSyncConflict=async (_path,content)=>{
++      if (blocked) throw new Error("disk full");
++      copies.push(content);
++      return "saved";
++    };
++    await client.reconcileAfterPull();
++    await client.flushEgest();
++    if (blocked) {
++      expect(fs.get("a.md")).toBe(local);
++      expect(client.serialize()).toBe(remote);
++      expect(copies).toEqual([]);
++      blocked=false;
++      await client.ingestNow();
++      await client.flushEgest();
++    }
++    expect(copies).toEqual([local]);
++    expect(fs.get("a.md")).toBe(remote);
++    expect(client.serialize()).toBe(remote);
++    client.destroy(); server.destroy();
++  });
++}
++
++it("keeps both halves of an emoji during disk edits", async () => {
++  const {io,fs}=makeHarness({"emoji.md":"a😀b\n"});
++  const bridge=await NoteBridge.open(io,{docId:"emoji",path:"emoji.md",seedFromFile:true});
++  fs.externalWrite("emoji.md","a😁b\n");
++  await bridge.ingestNow();
++  expect(bridge.serialize()).toBe("a😁b\n");
++  bridge.destroy();
++});
+--- a/src/lib/bridge/__tests__/adapterRecovery.test.ts
++++ b/src/lib/bridge/__tests__/adapterRecovery.test.ts
+@@ -21,3 +21,17 @@
+     ]);
+   });
+ });
++
++it("only reports a sync conflict saved after a durable, vault-scoped copy", async () => {
++  reconcileReport.clear();
++  const save = vi.mocked(ipc.writeTrashCopy);
++  save.mockRejectedValueOnce(new Error("No space"));
++  await expect(createTauriBridgeIO(7).saveSyncConflict!("a.md","mine")).rejects.toThrow();
++  expect(reconcileReport.items()).toEqual([]);
++  save.mockResolvedValueOnce(".context/trash/test/a.md");
++  await createTauriBridgeIO(7).saveSyncConflict!("a.md","mine");
++  expect(save).toHaveBeenLastCalledWith("a.md",expect.any(String),"mine",7);
++  expect(reconcileReport.items()[0]).toMatchObject({
++    kind:"conflictKeptServer",path:"a.md",detail:".context/trash/test/a.md",
++  });
++});
