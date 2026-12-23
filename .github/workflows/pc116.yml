@@ -1,0 +1,220 @@
+name: HODLmind 116 for Linux and Windows
+on:
+  push:
+    branches: [build-116-pc]
+permissions:
+  contents: read
+concurrency:
+  group: build-app
+  cancel-in-progress: false
+env:
+  VITE_SERVER_URL: https://notes.hodlmind.org
+  VITE_DEEP_LINK_SCHEME: hodlmind
+  PYTHONUTF8: '1'
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.tested.outputs.hash }}
+    env:
+      NO_STRIP: 'true'
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Linux build and launch dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev build-essential curl wget file patchelf squashfs-tools xvfb xauth x11-utils dbus-x11
+      - name: Fetch the HODLmind build files
+        uses: actions/checkout@v4
+        with:
+          path: ours
+          persist-credentials: false
+      - name: Fetch the same upstream source as Mac 116
+        uses: actions/checkout@v4
+        with:
+          repository: Hodlmind/baalda
+          ref: f80b6b5a54d53289e42639998090e158a2f3877a
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reproduce and verify 1052 files
+        run: python -I -X utf8 ours/pc116/prepare.py
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: source/app/package.json
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+      - name: Set up Rust and locked dependencies
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-linux-gnu
+          rustup default 1.100.1
+          cd source/app
+          pnpm --filter desktop... install --frozen-lockfile --ignore-scripts
+      - name: Check updater retries and the Home, graph and sign-in fixes
+        working-directory: source/app/apps/desktop
+        run: >-
+          pnpm exec vitest run src/lib/__tests__/autoUpdate.test.ts
+          src/lib/__tests__/registryListingTimeout.test.ts
+          src/lib/auth/__tests__/authManager.test.ts
+          src/lib/graph/ src/lib/bridge/ src/lib/vaultKeys/apiHeader.test.ts
+          src/components/__tests__/folderDeleteUI.test.ts
+          src/lib/vault/__tests__/folderDelete.test.ts
+          src/lib/auth/__tests__/signInErrorCopy.test.ts
+          src/lib/sync/__tests__/docSessionAttachmentRegistryIsolation.test.ts --maxWorkers 2
+      - name: Build HODLmind 116
+        working-directory: source/app/apps/desktop
+        run: |
+          pnpm tauri icon ../../../../ours/app/assets/icon-1024.png
+          pnpm tauri build --target x86_64-unknown-linux-gnu --config src-tauri/tauri.hodlmind.conf.json --bundles appimage -- --locked
+      - name: Check the HODLmind service, dashboard and compiled assets
+        run: python -I -X utf8 ours/pc115/check-web.py source/app/apps/desktop
+      - name: Use the host graphics libraries
+        run: bash ours/pc115/repack-linux.sh
+      - name: Launch the repacked AppImage on a clean X11 display
+        run: |
+          set -euo pipefail
+          builds=(source/app/apps/desktop/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage)
+          test "${#builds[@]}" = 1
+          test -x "${builds[0]}"
+          xvfb-run -a dbus-run-session -- bash ours/pc115/launch-linux.sh "$PWD/${builds[0]}"
+          python3 -I ours/pc116/pack-linux.py "${builds[0]}" handover
+      - id: tested
+        shell: bash
+        run: |
+          python -c 'import json; print("hash="+json.load(open("handover/info.json"))["files"][0]["sha256"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: handover/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2022
+    outputs:
+      digest: ${{ steps.tested.outputs.hash }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve the reviewed source line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - name: Fetch the HODLmind build files
+        uses: actions/checkout@v4
+        with:
+          path: ours
+          persist-credentials: false
+      - name: Fetch the same upstream source as Mac 116
+        uses: actions/checkout@v4
+        with:
+          repository: Hodlmind/baalda
+          ref: f80b6b5a54d53289e42639998090e158a2f3877a
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reproduce and verify 1052 files
+        run: python -I -X utf8 ours/pc116/prepare.py
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: source/app/package.json
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+      - name: Set up Rust and locked dependencies
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.100.1
+          cd source/app
+          pnpm --filter desktop... install --frozen-lockfile --ignore-scripts
+      - name: Check updater retries and the Home, graph and sign-in fixes
+        working-directory: source/app/apps/desktop
+        run: >-
+          pnpm exec vitest run src/lib/__tests__/autoUpdate.test.ts
+          src/lib/__tests__/registryListingTimeout.test.ts
+          src/lib/auth/__tests__/authManager.test.ts
+          src/lib/graph/ src/lib/bridge/ src/lib/vaultKeys/apiHeader.test.ts
+          src/components/__tests__/folderDeleteUI.test.ts
+          src/lib/vault/__tests__/folderDelete.test.ts
+          src/lib/auth/__tests__/signInErrorCopy.test.ts
+          src/lib/sync/__tests__/docSessionAttachmentRegistryIsolation.test.ts --maxWorkers 2
+      - name: Build HODLmind 116
+        working-directory: source/app/apps/desktop
+        run: |
+          pnpm tauri icon ../../../../ours/app/assets/icon-1024.png
+          pnpm tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.hodlmind.conf.json --bundles nsis -- --locked
+      - name: Check the HODLmind service, dashboard and compiled assets
+        run: python -I -X utf8 ours/pc115/check-web.py source/app/apps/desktop
+      - name: Install and check the app stays responsive on Windows
+        shell: pwsh
+        run: ./ours/pc116/test-win.ps1
+      - name: Package the same installer that passed the launch test
+        run: |
+          set -euo pipefail
+          builds=(source/app/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe)
+          test "${#builds[@]}" = 1
+          python -I -X utf8 ours/pc116/pack-windows.py "${builds[0]}" handover
+      - id: tested
+        shell: bash
+        run: |
+          python -c 'import json; print("hash="+json.load(open("handover/info.json"))["files"][0]["sha256"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: handover/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: [linux, windows]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ours
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Match both installers to the original tests
+        env:
+          WINDOWS_HASH: ${{ needs.windows.outputs.digest }}
+          LINUX_HASH: ${{ needs.linux.outputs.digest }}
+        run: python3 -I ours/pc116/combine.py
+      - name: Stage both packages for the four-platform release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Hodlmind/hodlmind-app
+          test "$GITHUB_REF" = refs/heads/build-116-pc
+          cd handover
+          git init -q -b app-builds
+          git remote add origin https://github.com/Hodlmind/hodlmind-app.git
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin refs/heads/app-builds
+          parent=$(git rev-parse FETCH_HEAD)
+          test "$parent" = 10fea175a307177d5d897d3ef86b265bf14b1bb0
+          git add -- HODLmind-linux.AppImage* HODLmind-windows-setup.exe info.json
+          tree=$(git write-tree)
+          commit=$(git -c user.name=HODLmind -c user.email=build@hodlmind.org commit-tree "$tree" -p "$parent" -m "Windows and Linux 116 from $GITHUB_SHA")
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push -q origin "$commit:refs/heads/pc116-tested"
+          echo "Windows and Linux 116 handoff $commit" >> "$GITHUB_STEP_SUMMARY"

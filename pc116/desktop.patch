@@ -1,0 +1,1064 @@
+--- a/src/components/AuthDialog.tsx
++++ b/src/components/AuthDialog.tsx
+@@ -155,13 +155,9 @@
+   // loopback handoff (up to a 3-min timeout). Its own busy flag lets us show a
+   // "waiting for your browser" state instead of a silently disabled button.
+   const [googleBusy, setGoogleBusy] = useState(false);
+-  // Google is only offered when the server is configured for it; ask on open
+-  // (and whenever the server changes) so a self-host without creds hides it.
+-  const [googleAvailable, setGoogleAvailable] = useState(false);
+-  // HODLmind app sign-in: the sign-in name and password are the second way, opened on request.
+   const [pwOpen, setPwOpen] = useState(false);
+-  // Same probe, same fail-closed rule: a server that cannot send email must not
+-  // offer "Forgot password?", or the link is a promise nothing keeps.
++  // The browser button uses HODLmind's website, independently of whether
++  // the Notes server advertises Google. Only reset needs the server probe.
+   const [resetAvailable, setResetAvailable] = useState(false);
+ 
+   // ---- server step ---------------------------------------------------------
+@@ -291,7 +287,6 @@
+       .getAuthMethods()
+       .then((m) => {
+         if (cancelled) return;
+-        setGoogleAvailable(m.google);
+         setResetAvailable(m.passwordReset);
+       })
+       .catch(() => {});
+@@ -569,8 +564,7 @@
+             {invitePrompt && (
+               <p className="auth-invite-lede">
+                 <strong>{invitePrompt.inviterName ?? "A teammate"}</strong> invited you to
+-                join <strong>{invitePrompt.organizationName}</strong>. Sign in (or create an
+-                account) with <strong>{invitePrompt.email}</strong> to accept.
++                join <strong>{invitePrompt.organizationName}</strong>. Sign in with <strong>{invitePrompt.email}</strong> to accept.
+               </p>
+             )}
+             {mode !== "reset" && (
+@@ -661,7 +655,7 @@
+             ) : !pwOpen && !invitePrompt ? (
+               <p className="auth-hint">
+                 <button type="button" className="link-btn" onClick={() => setPwOpen(true)}>
+-                  Use a sign-in name and password instead
++                  Use a password instead
+                 </button>
+               </p>
+             ) : (
+@@ -769,7 +763,7 @@
+             {mode !== "reset" && authError && !signInLocked && (() => {
+               const copy = mode === "sign-in"
+                 ? signInErrorCopy(authError, {
+-                    googleEnabled: googleAvailable,
++                    browserEnabled: normalizeServerUrl(serverUrl) === normalizeServerUrl(DEFAULT_SERVER_URL),
+                     attempts: failedSignIns[email.trim().toLowerCase()] ?? 0,
+                   })
+                 : { message: authError, hint: null };
+--- a/src/components/FileTree.tsx
++++ b/src/components/FileTree.tsx
+@@ -59,6 +59,8 @@
+ import { iconKeyForPath, type TreeIconKey } from "../lib/treeIcons";
+ import { toast } from "../lib/toast";
+ import { deletePaths } from "../lib/vault/mutatePaths";
++import { ConfirmDialog } from "./ConfirmDialog";
++import { folderTarget, sameFolder, type FolderTarget } from "../lib/vault/folderDelete";
+ import { AsyncButton } from "./AsyncButton";
+ import { OpeningGlyph } from "./OpeningGlyph";
+ import {
+@@ -382,6 +384,12 @@
+   // only exists while selecting and doesn't crowd the normal browsing UI.
+   const [selectMode, setSelectMode] = useState(false);
+   const [selected, setSelected] = useState<Set<string>>(new Set());
++  const [pendingFolder, setPendingFolder] = useState<FolderTarget | null>(null);
++  useEffect(() => {
++    setMenu(null);
++    setPendingFolder(null);
++  }, [vault?.path, vault?.epoch, syncEnabled]);
++
+   const [confirmDelete, setConfirmDelete] = useState(false);
+   // While a bulk delete runs: {done,total} drives a progress bar in the
+   // selectbar so a large delete reads as "working", not "frozen".
+@@ -540,6 +548,16 @@
+     !syncEnabled ||
+     canDeleteItem(myRole, () => syncManager.registry.isAuthoredByMe(path, isDir));
+ 
++
++  useEffect(() => {
++    if (pendingFolder && !sameFolder(pendingFolder, useStore.getState(),
++      syncManager.registry.getFolderId(pendingFolder.path) ?? null)) {
++      setPendingFolder(null);
++      if (useStore.getState().vault?.epoch === pendingFolder.epoch) {
++        toast("The folder changed. Select it again to delete it.", "error");
++      }
++    }
++  }, [pendingFolder, tree]);
+ 
+   /** Resolve a path (+ kind) to a server share resource, if the vault is synced. */
+   function shareTargetForPath(
+@@ -1610,13 +1628,24 @@
+     }
+   }
+ 
+-  async function handleDelete(node: NodeApi<TreeNode>) {
+-    const store = useStore.getState();
++  function requestDelete(node: NodeApi<TreeNode>) {
++    setMenu(null);
++    const state = useStore.getState();
++    if (!state.vault || vault?.epoch !== state.vault.epoch || state.tree !== tree) return;
++    const path = node.data.path;
++    if (!node.data.isDir) {
++      if (nodeByPath.get(path)?.isDir === false) void handleDelete(path, state.vault.epoch);
++      return;
++    }
++    setPendingFolder(folderTarget(state, path, syncManager.registry.getFolderId(path) ?? null));
++  }
++
++  async function handleDelete(path: string, epoch: number) {
+     // Same helper as `bulkDelete`, including the epoch pin this call was missing:
+     // an unpinned delete that lands after a vault switch destroys a same-named
+     // file in a vault the user wasn't even looking at.
+-    const { deleted, failed } = await deletePaths([node.data.path], {
+-      epoch: store.vault?.epoch,
++    const { deleted, failed } = await deletePaths([path], {
++      epoch,
+       deleteDisk: (p, epoch) => ipc.deletePath(p, epoch),
+       unregister: (p) => syncManager.registry.deletePath(p),
+     });
+@@ -1628,13 +1657,16 @@
+         "error",
+       );
+     }
+-    if (deleted.length === 0) return;
+-    store.setItemOrder(removeFromOrder(store.itemOrder, node.data.path));
+-    store.pruneTabs([node.data.path]);
++    // The user can reorder notes or change vaults during the server round trip.
++    const store = useStore.getState();
++    if (deleted.length === 0 || store.vault?.epoch !== epoch) return;
++    store.setItemOrder(removeFromOrder(store.itemOrder, path));
++    store.pruneTabs([path]);
++    const openNote = useStore.getState().openNote;
+     if (
+       openNote &&
+-      (openNote.path === node.data.path ||
+-        openNote.path.startsWith(node.data.path + "/"))
++      (openNote.path === path ||
++        openNote.path.startsWith(path + "/"))
+     ) {
+       store.closeNote();
+     }
+@@ -2199,7 +2231,7 @@
+           })()}
+           {menu.node &&
+             (canDeletePath(menu.node.data.path, menu.node.data.isDir) ? (
+-              <li className="danger" onClick={() => handleDelete(menu.node!)}>
++              <li className="danger" onClick={() => requestDelete(menu.node!)}>
+                 Delete
+               </li>
+             ) : (
+@@ -2212,6 +2244,31 @@
+               </li>
+             ))}
+         </ul>
++      )}
++
++      {pendingFolder && (
++        <ConfirmDialog
++          title={`Delete “${pendingFolder.name}”?`}
++          confirmLabel="Delete folder"
++          onCancel={() => setPendingFolder(null)}
++          onConfirm={async () => {
++            const { path, epoch } = pendingFolder;
++            const id = syncManager.registry.getFolderId(path) ?? null;
++            if (!sameFolder(pendingFolder, useStore.getState(), id) || !canDeletePath(path, true)) {
++              setPendingFolder(null);
++              toast("The folder changed. Select it again to delete it.", "error");
++              return;
++            }
++            // A successful delete refreshes the tree. Retire the confirmation
++            // first so that refresh cannot show a false folder-changed warning.
++            setPendingFolder(null);
++            await handleDelete(path, epoch);
++          }}
++        >
++          <p>{pendingFolder.synced
++            ? "This deletes the folder and everything inside it for everyone in this vault."
++            : "This deletes the folder and everything inside it from this computer."}</p>
++        </ConfirmDialog>
+       )}
+ 
+       {menu && sub && (
+--- a/src/components/__tests__/authDialogRememberPassword.test.ts
++++ b/src/components/__tests__/authDialogRememberPassword.test.ts
+@@ -31,7 +31,12 @@
+ const render = async (initialMode: "sign-in" | "sign-up" = "sign-in") => {
+   await act(async () => root.render(createElement(AuthDialog, { onClose: closed, initialMode })));
+ };
++const buttonNamed = (label: string) =>
++  [...document.body.querySelectorAll("button")].find(b => b.textContent?.trim() === label)!;
+ const submit = async () => {
++  expect(document.body.querySelector("form")).toBeNull();
++  await act(async () => buttonNamed("Use a password instead").click());
++  expect(document.body.querySelector('input[type="password"]')).not.toBeNull();
+   await act(async () => document.body.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+ };
+ it("saves after successful sign-in and waits for the keychain before closing", async () => {
+@@ -45,16 +50,33 @@
+   await act(async () => finish());
+   expect(closed).toHaveBeenCalled();
+ });
++it("uses browser sign-in without opening the fallback or saving a password", async () => {
++  const browser = vi.fn(async () => patch({ authStatus: "signed-in" }));
++  patch({ signInWithGoogle: browser });
++  await render();
++  expect(document.body.querySelector("form")).toBeNull();
++  await act(async () => buttonNamed("Sign in with your browser").click());
++  expect(browser).toHaveBeenCalledTimes(1);
++  expect(closed).toHaveBeenCalled();
++  expect(signIn).not.toHaveBeenCalled();
++  expect(saveRememberedPassword).not.toHaveBeenCalled();
++});
+ it("never saves a rejected password", async () => {
+   signIn.mockRejectedValue(new Error("invalid credentials"));
+   await render(); await submit();
++  expect(signIn).toHaveBeenCalledTimes(1);
+   expect(saveRememberedPassword).not.toHaveBeenCalled();
+   expect(closed).not.toHaveBeenCalled();
+ });
+-it("saves a successful sign-up password", async () => {
+-  signUp.mockResolvedValue(undefined);
+-  await render("sign-up"); await submit();
+-  expect(signUp).toHaveBeenCalled();
++it("sends sign-up to the website and only saves a successful fallback sign-in", async () => {
++  signIn.mockImplementation(async () => patch({ authStatus: "signed-in" }));
++  await render("sign-up");
++  expect(document.body.textContent).toContain("Sign up there with your invite code");
++  expect(document.body.textContent).not.toContain("Create account");
++  await submit();
++  expect(document.body.textContent).not.toContain("Create account");
++  expect(signUp).not.toHaveBeenCalled();
++  expect(signIn).toHaveBeenCalledWith("ada@example.com", "valid-password");
+   expect(saveRememberedPassword).toHaveBeenCalledWith("https://notes.example.com", "ada@example.com", "valid-password");
+ });
+ it("reports keychain save failure without treating authentication as failed", async () => {
+--- /dev/null
++++ b/src/components/__tests__/folderDeleteUI.test.ts
+@@ -0,0 +1,105 @@
++// @vitest-environment jsdom
++import { act, createElement } from "react";
++import { createRoot, type Root } from "react-dom/client";
++import { beforeEach, afterEach, it, expect, vi } from "vitest";
++import { useStore } from "../../store";
++import { FileTree } from "../FileTree";
++import { deletePaths } from "../../lib/vault/mutatePaths";
++
++vi.mock("../../lib/vault/mutatePaths", async (load) => ({
++  ...await load<typeof import("../../lib/vault/mutatePaths")>(),
++  deletePaths: vi.fn(async () => ({ deleted: [], failed: [] })),
++}));
++vi.mock("@tauri-apps/api/webview", () => ({
++  getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
++}));
++const vault = { name: "One", path: "/one", epoch: 7 };
++const tree = { id:"root", name:"", path:"", isDir:true, children:[
++  { id:"Studio", name:"Studio", path:"Studio", isDir:true, children:[] },
++  { id:"memo.md", name:"memo.md", path:"memo.md", isDir:false },
++]};
++let root: Root, el: HTMLDivElement;
++beforeEach(async () => {
++  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
++  vi.stubGlobal("ResizeObserver",class {observe(){} disconnect(){} unobserve(){}});
++  vi.mocked(deletePaths).mockClear();
++  useStore.setState({ ...useStore.getInitialState(), tree, vault, syncEnabled:false });
++  el=document.createElement("div");
++  document.body.appendChild(el);
++  root=createRoot(el);
++  await act(async () => root.render(createElement(FileTree)));
++});
++afterEach(() => {
++  act(() => root.unmount());
++  el.remove();
++  vi.unstubAllGlobals();
++});
++const label = (text:string) => Array.from(document.querySelectorAll<HTMLElement>("li,button"))
++  .find(b=>b.textContent?.trim()===text);
++async function request(index=0) {
++  const row=el.querySelectorAll(".tree-rowwrap")[index];
++  const item=row.querySelector(".tree-row") ?? row.firstElementChild!;
++  await act(async () => {item.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));});
++  await act(async () => label("Delete")!.click());
++}
++it("waits for explicit confirmation and pins the folder's vault", async () => {
++  await request();
++  expect(document.body.textContent).toContain("from this computer");
++  expect(deletePaths).not.toHaveBeenCalled();
++  await act(async () => label("Delete folder")!.click());
++  expect(deletePaths).toHaveBeenCalledTimes(1);
++  expect(deletePaths).toHaveBeenCalledWith(["Studio"],expect.objectContaining({epoch:7}));
++});
++it("leaves the folder alone on Cancel or Escape", async () => {
++  await request();
++  await act(async () => label("Cancel")!.click());
++  expect(label("Delete folder")).toBeUndefined();
++  await request();
++  await act(async () => {window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));});
++  expect(label("Delete folder")).toBeUndefined();
++  expect(deletePaths).not.toHaveBeenCalled();
++});
++it("drops a confirmation on a switch to a vault with the same folder", async () => {
++  await request();
++  expect(label("Delete folder")).toBeDefined();
++  await act(async () => useStore.setState({vault:{...vault,path:"/two",epoch:8}}));
++  expect(label("Delete folder")).toBeUndefined();
++  expect(deletePaths).not.toHaveBeenCalled();
++});
++it("does not add a folder prompt to individual notes", async () => {
++  await request(1);
++  expect(label("Delete folder")).toBeUndefined();
++  expect(deletePaths).toHaveBeenCalledWith(["memo.md"],expect.objectContaining({epoch:7}));
++});
++it("explains the effect on others in a synced vault", async () => {
++  await act(async () => useStore.setState({syncEnabled:true}));
++  await request();
++  expect(document.body.textContent).toContain("for everyone in this vault");
++  expect(deletePaths).not.toHaveBeenCalled();
++});
++
++it.each([true,false])("uses the latest tab and order state after a slow deletion, switched=%s", async (switched) => {
++  let resolve!: (value:{deleted:string[],failed:[]})=>void;
++  vi.mocked(deletePaths).mockImplementationOnce(() => new Promise(done => {resolve=done;}));
++  const setItemOrder=vi.fn(), closeNote=vi.fn(), pruneTabs=vi.fn();
++  const refreshTree=vi.fn(async()=>{}), refreshTitles=vi.fn(async()=>{});
++  await act(async () => useStore.setState({setItemOrder,closeNote,pruneTabs,refreshTree,refreshTitles}));
++  await request();
++  await act(async () => label("Delete folder")!.click());
++  expect(deletePaths).toHaveBeenCalledTimes(1);
++  await act(async () => useStore.setState({
++    vault: switched ? {...vault,path:"/two",epoch:8} : vault,
++    openNote:{id:"in",path:"Studio/in.md",title:"in"},
++    itemOrder:{"":["memo.md","Studio","new.md"]},
++  }));
++  await act(async () => resolve({deleted:["Studio"],failed:[]}));
++  if(switched){
++    for(const fn of [setItemOrder,pruneTabs,closeNote,refreshTree,refreshTitles]) expect(fn).not.toHaveBeenCalled();
++  }else{
++    expect(setItemOrder).toHaveBeenCalledWith({"":["memo.md","new.md"]});
++    expect(pruneTabs).toHaveBeenCalledWith(["Studio"]);
++    expect(closeNote).toHaveBeenCalledTimes(1);
++    expect(refreshTree).toHaveBeenCalledTimes(1);
++    expect(refreshTitles).toHaveBeenCalledTimes(1);
++  }
++});
+--- /dev/null
++++ b/src/lib/__tests__/merge-check.test.ts
+@@ -0,0 +1,39 @@
++import { expect, it } from "vitest";
++import * as Y from "yjs";
++import { VaultDocStore } from "../sync/vaultDocStore";
++import { makeHarness } from "../bridge/__tests__/helpers";
++
++it.each(["repeat","prepend","overlap","copy error"])("protects local text on %s",async (mode)=>{
++  const {io,fs}=makeHarness({"note.md":""});
++  const copies:string[]=[];
++  const merged:string[]=[];
++  io.saveSyncConflict=async (_path,text)=>{
++    if(mode==="copy error")throw Error("no space");
++    copies.push(text);
++    return "recovery.md";
++  };
++  const store=new VaultDocStore({io,resolvePath:()=>"note.md",onExternalMerge:id=>merged.push(id)});
++  const doc=new Y.Doc();
++  const text=doc.getText("content");
++  text.insert(0,"server line");
++  await store.applyUpdate("d1",Y.encodeStateAsUpdate(doc));
++  const local="server line\nlocal line";
++  fs.externalWrite("note.md",local);
++  if(mode==="prepend")text.insert(0,"remote line\n");
++  if(mode==="overlap"||mode==="copy error")text.insert(text.length," remote");
++  await store.applyUpdate("d1",Y.encodeStateAsUpdate(doc));
++  if(mode==="repeat"||mode==="prepend"){
++    expect(merged).toEqual(["d1"]);
++    expect(fs.get("note.md")).toBe(mode==="repeat"?local:"remote line\n"+local);
++    expect(copies).toEqual([]);
++  }else if(mode==="overlap"){
++    expect(copies).toEqual([local]);
++    expect(fs.get("note.md")).toBe("server line remote");
++  }else {
++    expect(fs.get("note.md")).toBe(local);
++    const reopened=new VaultDocStore({io,resolvePath:()=>"note.md"});
++    await reopened.applyUpdate("d1",Y.encodeStateAsUpdate(doc));
++    expect(fs.get("note.md")).toContain("local line");
++  }
++  doc.destroy();
++});
+--- a/src/lib/__tests__/vaultDocStore.test.ts
++++ b/src/lib/__tests__/vaultDocStore.test.ts
+@@ -52,18 +52,21 @@
+       onExternalMerge: (id) => merged.push(id),
+     });
+ 
+-    await store.applyUpdate("d1", updateSetting("server line"));
++    const initial = updateSetting("server line");
++    await store.applyUpdate("d1", initial);
+     converged.length = 0;
+     // An AI edits the file while no bridge is alive for it.
+     fs.externalWrite("note.md", "server line\nlocal line");
+ 
+-    await store.applyUpdate("d1", updateSetting("ignored — the doc already has state"));
++    // Replay the same server state. A fresh Y.Doc inserts a second, concurrent
++    // line in random client order and can legitimately trigger a conflict.
++    await store.applyUpdate("d1", initial);
+ 
+     expect(merged).toEqual(["d1"]);
+     // Mutually exclusive: those merged ops are local-only, so claiming the server
+     // has this doc would strand exactly the bytes nobody else holds.
+     expect(converged).toEqual([]);
+-    expect(fs.get("note.md")).toContain("local line");
++    expect(fs.get("note.md")).toBe("server line\nlocal line");
+   });
+ 
+   it("does NOT report converged for a doc that already held local CRDT ops", async () => {
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -1470,7 +1470,8 @@
+ // ---- Client-held vault keys (W3) -------------------------------------------
+ 
+ /** Carries the base64 vault key on every content request for a keyed vault. */
+-export const VAULT_KEY_HEADER = "X-HODLmind-VK";
++// Notes protocol identifier. Keep this aligned with the server during rebranding.
++export const VAULT_KEY_HEADER = "x-baalda-vk";
+ /** 409 code for a content request to a keyed vault without a valid key. */
+ export const KEY_REQUIRED_CODE = "key_required";
+ 
+--- a/src/lib/auth/__tests__/signInErrorCopy.test.ts
++++ b/src/lib/auth/__tests__/signInErrorCopy.test.ts
+@@ -1,26 +1,27 @@
+ import { describe, expect, it } from "vitest";
+-import { GOOGLE_NO_PASSWORD_HINT, signInErrorCopy } from "../signInErrorCopy";
++import { BROWSER_HINT, signInErrorCopy } from "../signInErrorCopy";
+ 
+ describe("signInErrorCopy", () => {
+   it("shows only the main sentence on the first failure", () => {
+-    expect(signInErrorCopy("Invalid email or password", { googleEnabled: true, attempts: 1 })).toEqual({
+-      message: "Invalid email or password.",
++    expect(signInErrorCopy("Invalid email or password", { browserEnabled: true, attempts: 1 })).toEqual({
++      message: "Check your sign-in name and password.",
+       hint: null,
+     });
+   });
+ 
+-  it("adds the Google hint from the second failure for the same email", () => {
+-    expect(signInErrorCopy("Invalid email or password", { googleEnabled: true, attempts: 2 }).hint).toBe(
+-      GOOGLE_NO_PASSWORD_HINT,
++  it("adds the browser hint from the second failure for the same email", () => {
++    expect(BROWSER_HINT).toContain("Sign in with your browser");
++    expect(signInErrorCopy("Invalid email or password", { browserEnabled: true, attempts: 2 }).hint).toBe(
++      BROWSER_HINT,
+     );
+   });
+ 
+-  it("never shows the Google hint when Google sign-in is not offered", () => {
+-    expect(signInErrorCopy("Invalid email or password", { googleEnabled: false, attempts: 5 }).hint).toBeNull();
++  it("never shows the browser hint for a custom server", () => {
++    expect(signInErrorCopy("Invalid email or password", { browserEnabled: false, attempts: 5 }).hint).toBeNull();
+   });
+ 
+   it("passes other errors through unchanged", () => {
+-    expect(signInErrorCopy("Network error", { googleEnabled: true, attempts: 3 })).toEqual({
++    expect(signInErrorCopy("Network error", { browserEnabled: true, attempts: 3 })).toEqual({
+       message: "Network error",
+       hint: null,
+     });
+--- a/src/lib/auth/signInErrorCopy.ts
++++ b/src/lib/auth/signInErrorCopy.ts
+@@ -1,10 +1,5 @@
+-/**
+- * What the sign-in form's error box says. The server answers "Invalid email or
+- * password" for a wrong password AND for an account created through Google
+- * (which has no password at all) and gives no signal telling them apart, so the
+- * Google hint is held back until it can plausibly be the cause: Google sign-in
+- * is offered on this server and the same email has failed at least twice.
+- */
++// HODLmind browser sign-in supports Google and wallets. A custom Notes
++// server may only have a password. Never promise that setup shows a password.
+ export interface SignInErrorCopy {
+   message: string;
+   hint: string | null;
+@@ -12,8 +7,8 @@
+ 
+ const INVALID_CREDENTIALS = /invalid email or password/i;
+ 
+-export const GOOGLE_NO_PASSWORD_HINT =
+-  "Signed up with Google? Use Continue with Google, or reset your password.";
++export const BROWSER_HINT =
++  "For Google or a wallet, choose “Sign in with your browser”.";
+ 
+ export function isInvalidCredentials(error: string): boolean {
+   return INVALID_CREDENTIALS.test(error);
+@@ -21,12 +16,12 @@
+ 
+ export function signInErrorCopy(
+   error: string,
+-  opts: { googleEnabled: boolean; attempts: number },
++  opts: { browserEnabled: boolean; attempts: number },
+ ): SignInErrorCopy {
+   if (!isInvalidCredentials(error)) return { message: error, hint: null };
+   return {
+     // HODLmind sign-in story
+-    message: "Wrong sign-in name or password. Both are on your Setup page at door.hodlmind.org.",
+-    hint: opts.googleEnabled && opts.attempts >= 2 ? GOOGLE_NO_PASSWORD_HINT : null,
++    message: "Check your sign-in name and password.",
++    hint: opts.browserEnabled && opts.attempts >= 2 ? BROWSER_HINT : null,
+   };
+ }
+--- a/src/lib/clipboardClear.test.ts
++++ b/src/lib/clipboardClear.test.ts
+@@ -36,7 +36,9 @@
+         t.fn();
+       }
+     }
+-    await new Promise((r) => setTimeout(r, 0));
++    // The timer starts a native operation. Wait for its actual completion,
++    // even when WebCrypto is busy and a zero-delay timeout would win.
++    await Promise.all(clearIf.mock.results.map(result => result.value));
+   };
+   return {
+     clearer,
+--- a/src/lib/editor/wikilinkResolve.test.ts
++++ b/src/lib/editor/wikilinkResolve.test.ts
+@@ -66,9 +66,9 @@
+   });
+ 
+   it("is case-insensitive", () => {
+-    expect(ok("projects/BAALDA")).toBe(true);
++    expect(ok("projects/HODLMIND")).toBe(true);
+     expect(ok("inbox")).toBe(true);
+-    expect(ok("baalda ROADMAP")).toBe(true);
++    expect(ok("hodlmind ROADMAP")).toBe(true);
+   });
+ 
+   it("matches across Unicode normalization forms (NFC vs NFD)", () => {
+--- a/src/lib/sync/__tests__/docSessionAttachmentRegistryIsolation.test.ts
++++ b/src/lib/sync/__tests__/docSessionAttachmentRegistryIsolation.test.ts
+@@ -66,3 +66,22 @@
+   expect(spyB).not.toHaveBeenCalled();
+   expect(baseB).not.toHaveBeenCalled();
+ });
++
++it("keeps the first retry and never runs the old timer in a second vault", async () => {
++  await manager.enable(session("org-a"), target("a", 1));
++  vi.useFakeTimers();
++  try {
++    const pull = vi.spyOn(manager as any, "armRegistryPull").mockImplementation(() => {});
++    manager.pullAfter(1200);
++    manager.pullAfter(600);
++    manager.pullAfter(900);
++    vi.advanceTimersByTime(599);
++    expect(pull).not.toHaveBeenCalled();
++    vi.advanceTimersByTime(1);
++    expect(pull).toHaveBeenCalledTimes(1);
++    manager.pullAfter(800);
++    manager.disable();
++    vi.advanceTimersByTime(900);
++    expect(pull).toHaveBeenCalledTimes(1);
++  } finally { vi.useRealTimers(); }
++});
+--- a/src/lib/sync/__tests__/integration.test.ts
++++ b/src/lib/sync/__tests__/integration.test.ts
+@@ -46,6 +46,7 @@
+     const org = await a.createOrganization({ name: `IT ${stamp}`, slug: `it-${stamp}` });
+     await a.setActiveOrganization(org.id);
+     const vault = await a.createVault({ name: `Vault ${stamp}`, organizationId: org.id });
++    await a.createFolder({ vaultId: vault.id, name: "shared", path: "shared" });
+     const note = await a.createNote({ vaultId: vault.id, relPath: "shared/doc.md", title: "Doc" });
+     const docId = note.docId ?? note.id;
+ 
+@@ -64,16 +65,15 @@
+     const invite = pending.find((i) => i.email === `b-${stamp}@it.test`) ?? pending[0];
+     expect(invite).toBeTruthy();
+     await b.acceptInvitation(invite.id);
+-    // Private-by-default: a new vault grants members nothing, so B starts with
+-    // NO access. A shares this file with B read-only the way the Access panel
+-    // does — a user-scope `view` grant (not a lock, which alone grants nothing).
+-    await a.createShare({
+-      resourceType: "file",
+-      resourceId: docId,
+-      principalId: bUser.id,
+-      principalType: "user",
+-      permission: "view",
+-    });
++    // Match the active MemberAccessBoard's "Can view" control. The disabled
++    // legacy Share dialog only issued a grant and cannot cap inherited edit.
++    await a.setBulkAccess(org.id, {
++      resources: [{ resourceType:"file", resourceId:docId }],
++      audience: { type:"users", userIds:[bUser.id] },
++      mode:"readonly",
++    });
++    const resolved = await a.resolveAccess("file", docId);
++    expect(resolved.members.find(m => m.userId === bUser.id)?.permission).toBe("view");
+ 
+     // ---- sync-token gating ----
+     const aTok = await a.syncToken(docId);
+@@ -134,6 +134,7 @@
+     const org = await a.createOrganization({ name: `FL ${stamp}`, slug: `fl-${stamp}` });
+     await a.setActiveOrganization(org.id);
+     const vault = await a.createVault({ name: `FlVault ${stamp}`, organizationId: org.id });
++    await a.createFolder({ vaultId: vault.id, name: "n", path: "n" });
+     const note = await a.createNote({ vaultId: vault.id, relPath: "n/flush.md", title: "F" });
+     const docId = note.docId ?? note.id;
+ 
+--- a/src/lib/sync/__tests__/multiuser.test.ts
++++ b/src/lib/sync/__tests__/multiuser.test.ts
+@@ -455,9 +455,18 @@
+     memberFs.config = null;
+     memberFs.files.clear();
+     const reg = new VaultRegistry(member);
+-    await expect(
+-      reconcileWithTree(reg, { organizationId: org2.id, vaultName: "riley-folder" }, { id: "root", name: "riley-folder", path: "", isDir: true, children: [] }),
+-    ).rejects.toMatchObject({ status: 403 });
++    // The registry translates the server refusal into a message for the member.
++    // Verify both layers without making another create request.
++    const attempt = vi.spyOn(member, "createVault");
++    try {
++      await expect(
++        reconcileWithTree(reg, { organizationId: org2.id, vaultName: "riley-folder" }, { id: "root", name: "riley-folder", path: "", isDir: true, children: [] }),
++      ).rejects.toThrow("No accessible note collection in this vault yet");
++      expect(attempt).toHaveBeenCalledTimes(1);
++      await expect(attempt.mock.results[0].value).rejects.toMatchObject({ status: 403 });
++    } finally {
++      attempt.mockRestore();
++    }
+     // No stray vault appeared.
+     const vaults = await owner.listVaults();
+     expect(
+--- /dev/null
++++ b/src/lib/sync/__tests__/registryOwnDeleteFolder.test.ts
+@@ -0,0 +1,186 @@
++// Adapted from Baalda eac1cb9b, Apache-2.0. Exercise two local attachment clients too.
++import { AttachmentSync } from "../attachments";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++const liveApi = vi.hoisted(() => ({}));
++vi.mock("../../auth/authManager", () => ({ api: liveApi, authManager: { api: liveApi } }));
++vi.mock("../crdtGc", () => ({ collectCrdtGarbage: vi.fn(async () => {}) }));
++import { SyncManager } from "../docSession";
++import { vaultScopes } from "../vaultScope";
++vi.mock("../../ipc", () => ({
++  vaultRootExists: vi.fn(async () => true),
++  getVaultConfig: vi.fn(async () => null),
++  setVaultConfig: vi.fn(async () => {}),
++  listTree: vi.fn(async () => ({ id: "root", name: "", path: "", isDir: true, children: [], childrenLoaded: true })),
++  listTags: vi.fn(async () => []),
++  listNoteTitles: vi.fn(async () => []),
++  writeNote: vi.fn(async () => {}),
++  writeNoteIfMissing: vi.fn(async () => true),
++  rebindNoteId: vi.fn(async () => true),
++  ensureFolder: vi.fn(async () => true),
++  listBinaries: vi.fn(async () => []),
++  readNote: vi.fn(async () => ""),
++  contentEvidence: vi.fn(async () => ({ bases: [], files: [] })),
++  swapNoteIds: vi.fn(async () => {}),
++  renamePath: vi.fn(async () => {}),
++  isVaultMismatch: () => false,
++}));
++vi.mock("../../vault/seed", () => ({ seedWelcomeContent: vi.fn(async () => {}) }));
++
++import type { ApiClient } from "../../api";
++import * as ipc from "../../ipc";
++import type { TreeNode } from "../../ipc";
++import { VaultRegistry, type InboundHost } from "../registry";
++import { fullTree, reconcileWithTree } from "./helpers/reconcile";
++
++const ORG = "org-1";
++
++function fakeApi() {
++  const folders: { id: string; path: string; name: string }[] = [{ id: "fa", path: "A", name: "A" }];
++  const notes = [{ id: "a1", rel_path: "A/a.md" }];
++  const listing = () => ({ notes: notes.map((n) => ({ ...n })), tombstones: [] });
++  return {
++    folders,
++    listVaults: vi.fn(async () => [{ id: "v1", name: "v", organization_id: ORG }]),
++    createVault: vi.fn(),
++    listFolders: vi.fn(async () => folders),
++    listFolderRegistry: vi.fn(async () => ({ folders: folders.map((f) => ({ ...f })), tombstones: [] })),
++    createFolder: vi.fn(async (input: { path: string }) => {
++      const f = { id: `folder-${input.path}`, path: input.path, name: input.path };
++      folders.push(f);
++      return { id: f.id };
++    }),
++    listNotes: vi.fn(async () => notes),
++    listNoteRegistry: vi.fn(async () => listing()),
++    listNoteRegistryPaged: vi.fn(async () => listing()),
++    createNote: vi.fn(async (input: { relPath: string; id?: string }) => ({ id: input.id ?? `note-${input.relPath}`, rel_path: input.relPath })),
++    updateNote: vi.fn(async () => ({})),
++    updateFolder: vi.fn(async () => ({})),
++  };
++}
++
++function treeWith(extraDirs: TreeNode[]): TreeNode {
++  return {
++    id: "root",
++    name: "",
++    path: "",
++    isDir: true,
++    children: [
++      { id: "A", name: "A", path: "A", isDir: true, children: [{ id: "A/a.md", name: "a.md", path: "A/a.md", isDir: false }] },
++      ...extraDirs,
++    ],
++  };
++}
++
++let manager: SyncManager | undefined;
++afterEach(() => {
++  manager?.disable();
++  manager = undefined;
++  vaultScopes.end();
++  vi.useRealTimers();
++});
++beforeEach(() => {
++  vi.useRealTimers();
++  vi.mocked(ipc.getVaultConfig).mockResolvedValue(null);
++  vi.mocked(ipc.listNoteTitles).mockResolvedValue([{ id: "a1", path: "A/a.md" }] as never);
++  vi.mocked(ipc.listBinaries).mockResolvedValue([] as never);
++});
++
++describe("VaultRegistry — a folder re-made where this device just deleted one", () => {
++  it("waits while the delete's mark lasts, asks for a pull when it ends, and then registers", async () => {
++    const api = fakeApi();
++    const reg = new VaultRegistry(api as unknown as ApiClient);
++    const pullAfter = vi.fn();
++    const host: InboundHost = {
++      releaseDoc: async () => {},
++      notePathChanged: () => {},
++      noteRemoved: () => {},
++      materializeContent: async () => false,
++      pullAfter,
++    };
++    reg.setInboundHost(host);
++    await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, treeWith([]));
++    expect(reg.getFolderId("A")).toBe("fa");
++
++    const t0 = Date.now();
++    vi.useFakeTimers({ now: t0, toFake: ["Date"] });
++    reg.markOwnDeletes(["Files"]);
++    // Made again a moment later, holding only a picture.
++    const files: TreeNode = { id: "Files", name: "Files", path: "Files", isDir: true, children: [] };
++    vi.mocked(ipc.listTree).mockResolvedValue(fullTree(treeWith([files])));
++    vi.mocked(ipc.listBinaries).mockResolvedValue([{ path: "Files/pic.png", size: 10, modifiedMs: t0 }] as never);
++
++    await reg.pull();
++    expect(api.createFolder).not.toHaveBeenCalled();
++    expect(pullAfter).toHaveBeenCalled();
++    const wait = pullAfter.mock.calls[pullAfter.mock.calls.length - 1][0] as number;
++    expect(wait).toBeGreaterThan(50_000);
++    expect(wait).toBeLessThanOrEqual(61_000);
++
++    vi.setSystemTime(t0 + wait);
++    expect(await reg.pull()).toBe(true);
++    expect(api.createFolder).toHaveBeenCalledWith(expect.objectContaining({ path: "Files" }));
++    expect(reg.getFolderId("Files")).toBe("folder-Files");
++    await reg.pull();
++    expect(api.createFolder).toHaveBeenCalledTimes(1);
++
++    vi.useRealTimers();
++  });
++
++  it("automatically retries through the real manager and uploads the picture without a second edit", async () => {
++    const api = fakeApi();
++    Object.assign(liveApi, api, { listFilesWithBytes: async () => [] });
++    vi.mocked(ipc.listTree).mockResolvedValue(fullTree(treeWith([])));
++    manager = new SyncManager();
++    vi.spyOn(manager as any, "startVaultEngine").mockImplementation(() => {});
++    vi.spyOn(manager as any, "setupAttachments").mockImplementation(() => {});
++    await manager.enable(
++      { user: { id: "user", name: "Test", email: "test@example.com" }, activeOrganizationId: ORG },
++      { orgId: ORG, name:"v", path:"/vault", epoch:1 },
++    );
++    const reg = manager.registry;
++    expect(reg.getFolderId("A")).toBe("fa");
++    vi.useFakeTimers();
++    const start = Date.now();
++    reg.markOwnDeletes(["Files"]);
++    const folder = { id:"Files", path:"Files", name:"Files", isDir:true, children:[] };
++    vi.mocked(ipc.listTree).mockResolvedValue(fullTree(treeWith([folder])));
++    vi.mocked(ipc.listBinaries).mockResolvedValue([{ path:"Files/pic.png", size:10, modifiedMs:start }] as never);
++    const path = "Files/pic.png";
++    const picture = new Uint8Array([137,80,78,71,13,10,26,10,0,0]);
++    const first = new Map([[path, picture]]);
++    const second = new Map<string,Uint8Array>();
++    const server = new Map<string,Uint8Array>();
++    const sha = (b: Uint8Array) => Array.from(b).join("-");
++    const client = (disk: Map<string,Uint8Array>) => new AttachmentSync({
++      listLocal: async () => [...disk].map(([relPath,b])=>({relPath,sha256:sha(b),size:b.length})),
++      readLocal: async (p) => disk.get(p)!,
++      writeLocal: async (p,b) => { disk.set(p,b.slice()); },
++      writeTreeLocal: async (p,b) => { disk.set(p,b.slice()); },
++      listServer: async () => [...server].map(([id,b])=>({id,relPath:id,sha256:sha(b)})),
++      uploadServer: async (p,b) => {
++        expect(reg.getFolderId("Files")).toBe("folder-Files");
++        server.set(p,b.slice());
++      },
++      downloadServer: async (id) => server.get(id)!,
++    });
++    const a=client(first), b=client(second);
++    (manager as any).attachments = a;
++    const uploaded = vi.spyOn(a, "reconcile");
++    await reg.pull();
++    await vi.advanceTimersByTimeAsync(59_999);
++    expect(api.createFolder).not.toHaveBeenCalled();
++    expect(server.size).toBe(0);
++    await vi.advanceTimersByTimeAsync(4000);
++    expect(api.createFolder).toHaveBeenCalledTimes(1);
++    expect(uploaded).toHaveBeenCalledTimes(1);
++    expect((await uploaded.mock.results[0].value).uploaded).toBe(1);
++    expect(server.get(path)).toEqual(picture);
++    expect((await b.reconcile()).downloaded).toBe(1);
++    expect(second.get(path)).toEqual(picture);
++    await vi.advanceTimersByTimeAsync(65_000);
++    expect(api.createFolder).toHaveBeenCalledTimes(1);
++    expect(uploaded).toHaveBeenCalledTimes(1);
++    b.stop();
++  });
++});
+--- a/src/lib/sync/docSession.ts
++++ b/src/lib/sync/docSession.ts
+@@ -576,6 +576,8 @@
+   /** Mirrors the vault's shared {relPath → color id} map to the UI. */
+   private onColors?: (colors: Record<string, string>) => void;
+   private mapPublishTimer: ReturnType<typeof setTimeout> | null = null;
++  private deleteRetry: ReturnType<typeof setTimeout> | null = null;
++  private deleteRetryAt = 0;
+   private registryPullTimer: ReturnType<typeof setTimeout> | null = null;
+   /** The current streak of failed registry pulls (see
+    *  {@link PULL_FAILURE_THRESHOLD}); reset by the next pull that succeeds. */
+@@ -1672,6 +1674,28 @@
+   private releasePullBrake(): void {
+     this.registryPullIdleStreak = 0;
+     this.registryPullBrakeLogged = false;
++  }
++
++  private cancelDeleteRetry(): void {
++    if (this.deleteRetry !== null) clearTimeout(this.deleteRetry);
++    this.deleteRetry = null;
++    this.deleteRetryAt = 0;
++  }
++
++  pullAfter(delayMs: number): void {
++    const scope = this.scope;
++    if (!this.enabled || !scope?.isCurrent() || this.rootMissing) return;
++    const due = Date.now() + delayMs;
++    if (this.deleteRetry !== null && this.deleteRetryAt <= due) return;
++    this.cancelDeleteRetry();
++    this.deleteRetryAt = due;
++    this.deleteRetry = setTimeout(() => {
++      this.deleteRetry = null;
++      this.deleteRetryAt = 0;
++      if (scope === this.scope && scope.isCurrent() && !this.rootMissing) {
++        this.armRegistryPull("watcher", true);
++      }
++    }, delayMs);
+   }
+ 
+   private armRegistryPull(reason: RegistryPullReason, fileChange = false): void {
+@@ -3457,6 +3481,7 @@
+       clearTimeout(this.diskDeleteTimer);
+       this.diskDeleteTimer = null;
+     }
++    this.cancelDeleteRetry();
+     if (this.registryPullTimer) {
+       clearTimeout(this.registryPullTimer);
+       this.registryPullTimer = null;
+@@ -6693,6 +6718,7 @@
+     this.loggedPhase = null;
+     // Timers first: a timer that fires after we've cleared the state below would
+     // still see a live `registry`/`attachments` and act on the wrong vault.
++    this.cancelDeleteRetry();
+     if (this.registryPullTimer) {
+       clearTimeout(this.registryPullTimer);
+       this.registryPullTimer = null;
+--- a/src/lib/sync/registry.ts
++++ b/src/lib/sync/registry.ts
+@@ -343,6 +343,8 @@
+ }
+ 
+ export interface InboundHost {
++  /** Recheck the current vault once a recent local deletion stops masking a new path. */
++  pullAfter?(delayMs: number): void;
+   /**
+    * This device's local Yjs state vector for `docId` (resident bridge first,
+    * else the SQLite CRDT store), or null when it holds no CRDT for it. Used by
+@@ -1638,20 +1640,23 @@
+    * {@link OWN_DELETE_TTL_MS}? Not consumed, entries age out.
+    */
+   isOwnDelete(relPath: string): boolean {
+-    if (this.ownDeletes.size === 0) return false;
++    return this.ownDeleteExpiry(relPath) !== null;
++  }
++
++  private ownDeleteExpiry(relPath: string): number | null {
++    if (this.ownDeletes.size === 0) return null;
+     const now = Date.now();
+     const parts = pathKey(relPath).split("/");
++    let latest: number | null = null;
+     for (let i = parts.length; i > 0; i--) {
+       const key = parts.slice(0, i).join("/");
+       const at = this.ownDeletes.get(key);
+       if (at === undefined) continue;
+-      if (now - at > OWN_DELETE_TTL_MS) {
+-        this.ownDeletes.delete(key);
+-        continue;
+-      }
+-      return true;
+-    }
+-    return false;
++      const until = at + OWN_DELETE_TTL_MS + 1;
++      if (now >= until) this.ownDeletes.delete(key);
++      else latest = Math.max(latest ?? 0, until);
++    }
++    return latest;
+   }
+ 
+   /** Mark in-app deletes as this device's own (see {@link ownDeletes}). */
+@@ -4388,6 +4393,15 @@
+     // pass. Such a folder waits; a NOTE made inside re-registers the parent
+     // (`newLocalWork` above), and then its subfolders go too.
+     const insideDeadFolder = (path: string): boolean => this.isInsideDeadFolder(path);
++    // A recreated folder may contain only binary files, so no note event
++    // will wake it up. Retry only paths actually blocked by our own delete.
++    let retryAt = Infinity;
++    const heldByDelete = (path: string) => {
++      const expiry = this.ownDeleteExpiry(path);
++      if (expiry === null) return false;
++      retryAt = Math.min(retryAt, expiry);
++      return true;
++    };
+     const missingFolders = folders.filter(
+       (f) =>
+         !this.folderByPath.has(f.path) &&
+@@ -4395,7 +4409,7 @@
+         !deadFolderIds.has(this.revokedFolders.get(f.path) ?? "") &&
+         !insideDeadFolder(f.path) &&
+         !this.hiddenPaths.has(pathKey(f.path)) &&
+-        !this.isOwnDelete(f.path) &&
++        !heldByDelete(f.path) &&
+         !this.isHeldRefusal(f.path),
+     );
+ 
+@@ -4487,9 +4501,11 @@
+         !this.aliasPaths.has(n.path) &&
+         !this.hiddenPaths.has(pathKey(n.path)) &&
+         !this.deletedPaths.has(pathKey(n.path)) &&
+-        !this.isOwnDelete(n.path) &&
++        !heldByDelete(n.path) &&
+         !this.isHeldRefusal(n.path),
+     );
++
++    if (Number.isFinite(retryAt)) this.host?.pullAfter?.(Math.max(1, retryAt - Date.now()));
+ 
+     // 3b. A rename made while the app was closed (offline reconciliation, row
+     // 4b): a mapped note's file is missing AND an unmapped file holds exactly
+--- /dev/null
++++ b/src/lib/vault/__tests__/folderDelete.test.ts
+@@ -0,0 +1,24 @@
++import { expect, it } from "vitest";
++import { folderTarget, sameFolder } from "../folderDelete";
++const folder = { path:"Studio", name:"Studio", id:"Studio", isDir:true };
++const file = { path:"memo.md", name:"memo.md", id:"memo.md", isDir:false };
++const tree = { path:"", name:"", id:"root", isDir:true, children:[folder,file] };
++const state = {tree, vault:{path:"/one", epoch:1}, syncEnabled:true};
++const target = folderTarget(state,"Studio","a")!;
++it("permits the original folder in the same vault",()=>{
++  expect(sameFolder(target,state,"a")).toBe(true);
++});
++it("does not arm on a note, root, missing path or closed vault",()=>{
++  for (const path of ["memo.md", "", "gone"]) expect(folderTarget(state,path,null)).toBeNull();
++  expect(folderTarget({...state,vault:null},"Studio","a")).toBeNull();
++});
++it("cancels after switching vaults, reopening or detaching sync",()=>{
++  expect(sameFolder(target,{...state,vault:{path:"/two",epoch:1}},"a")).toBe(false);
++  expect(sameFolder(target,{...state,vault:{path:"/one",epoch:2}},"a")).toBe(false);
++  expect(sameFolder(target,{...state,syncEnabled:false},"a")).toBe(false);
++});
++it("cancels on move, replacement or server identity change",()=>{
++  for(const children of [[],[{...folder}],[{...folder,path:"Other"}]])
++    expect(sameFolder(target,{...state,tree:{...tree,children}},"a")).toBe(false);
++  expect(sameFolder(target,state,"b")).toBe(false);
++});
+--- a/src/lib/vault/__tests__/missingFolder.test.ts
++++ b/src/lib/vault/__tests__/missingFolder.test.ts
+@@ -41,12 +41,12 @@
+   it("compares paths case-insensitively and normalised", () => {
+     expect(
+       planMissingFolder({
+-        path: "/users/ME/documents/baalda vaults/Hello 4/",
++        path: "/users/ME/documents/hodlmind vaults/Hello 4/",
+         root: `${root}/`,
+         stampMatches: null,
+       }),
+     ).toEqual({ kind: "recreate" });
+-    expect(isInsideVaultsRoot("C:\\Users\\Me\\HODLmind Vaults\\A", "c:/users/me/baalda vaults")).toBe(
++    expect(isInsideVaultsRoot("C:\\Users\\Me\\HODLmind Vaults\\A", "c:/users/me/hodlmind vaults")).toBe(
+       true,
+     );
+   });
+@@ -62,6 +62,7 @@
+ 
+   it("does not treat a sibling with the same prefix, or an escape, as inside", () => {
+     expect(isInsideVaultsRoot(`${root} Old/A`, root)).toBe(false);
++    expect(isInsideVaultsRoot("/Users/me/Documents/Other Vaults/A", root)).toBe(false);
+     expect(isInsideVaultsRoot(`${root}/../A`, root)).toBe(false);
+   });
+ 
+--- a/src/lib/vault/__tests__/seed.test.ts
++++ b/src/lib/vault/__tests__/seed.test.ts
+@@ -38,14 +38,19 @@
+   beforeEach(() => writeNote.mockClear());
+ 
+   it("writes the full interlinked starter set, welcome note first", async () => {
+-    const path = await seedWelcomeContent();
++    const path = await seedWelcomeContent(42);
+     expect(path).toBe(WELCOME_NOTE_PATH);
+ 
+     const written = writeNote.mock.calls.map((c) => c[0]);
+     // Every note in the starter set is written, in declared order.
+-    expect(written).toEqual(STARTER_NOTES.map((n) => n.path));
++    expect(written).toEqual([...STARTER_NOTES.map((n) => n.path), "Home.html"]);
++    expect(STARTER_NOTES).toHaveLength(21);
++    expect(new Set(written).size).toBe(22);
++    expect(writeNote.mock.calls.every(([, , epoch]) => epoch === 42)).toBe(true);
++    expect(writeNote.mock.calls[21][1]).toMatch(/^<!doctype html>/i);
++    expect(writeNote.mock.calls[21][1]).toContain("HODLmind Home");
+     expect(written[0]).toBe(WELCOME_NOTE_PATH);
+-    expect(written.length).toBe(21);
++    expect(written.length).toBe(22);
+     // No starter note begins with a `# Title`: the file name IS the title (the
+     // editor's inline title shows it), so a heading would duplicate it.
+     expect(writeNote.mock.calls[0][1]).toMatch(/^HODLmind is your/);
+--- /dev/null
++++ b/src/lib/vault/folderDelete.ts
+@@ -0,0 +1,28 @@
++import type { TreeNode, VaultInfo } from "../ipc";
++import { nodeAt } from "../tree/lazyTree";
++
++interface Context {
++  vault: Pick<VaultInfo, "path" | "epoch"> | null;
++  tree: TreeNode | null;
++  syncEnabled: boolean;
++}
++
++export function folderTarget(state: Context, path: string, folderId: string | null) {
++  const entry = state.tree && nodeAt(state.tree, path);
++  if (!path || !entry?.isDir || !state.vault) return null;
++  return {
++    path, name: entry.name, entry, folderId,
++    root: state.vault.path, epoch: state.vault.epoch, synced: state.syncEnabled,
++  };
++}
++
++export type FolderTarget = NonNullable<ReturnType<typeof folderTarget>>;
++
++// Paths (and local tree IDs) can be reused. A refreshed or replaced row
++// needs a fresh confirmation, even if it has the same name.
++export function sameFolder(target: FolderTarget, state: Context, id: string | null): boolean {
++  return state.vault?.epoch === target.epoch && state.vault.path === target.root &&
++    state.syncEnabled === target.synced && target.folderId === id &&
++    !!state.tree && nodeAt(state.tree, target.path) === target.entry &&
++    target.entry.isDir && target.entry.path === target.path;
++}
