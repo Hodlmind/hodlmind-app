@@ -1,0 +1,899 @@
+--- a/src/components/AccountMenu.tsx
++++ b/src/components/AccountMenu.tsx
+@@ -796,6 +796,13 @@
+         <span className="menu-hint">Server URL</span>
+       </button>
+       <UpdateMenuRow onClose={onClose} />
++      <a href="https://door.hodlmind.org/updates" onClick={onClose} className="menu-item" style={{ textDecoration: "none" }} rel="noreferrer">
++        <MenuIcon>
++          <rect x="4" y="3" width="16" height="18" rx="3" />
++          <path d="M8 8h8M8 12h8M8 16h4" />
++        </MenuIcon>
++        <span className="menu-item-label">What’s new</span>
++      </a>
+ 
+       <div className="menu-sep" />
+       <button
+--- a/src/components/AccountSettings.tsx
++++ b/src/components/AccountSettings.tsx
+@@ -921,6 +921,7 @@
+         onRestart={() => void relaunchForUpdate()}
+       />
+ 
++      <a href="https://door.hodlmind.org/updates" rel="noreferrer" style={{ color: "var(--text-secondary)", fontSize: 13 }}>What’s new</a>
+       <div className="profile-rows about-rows">
+         <div className="profile-row profile-row-top">
+           <div className="profile-row-label">
+--- a/src/components/FileTree.tsx
++++ b/src/components/FileTree.tsx
+@@ -55,6 +55,7 @@
+   type TreeSyncIndex,
+ } from "../lib/syncRollup";
+ import { embedDroppedFile } from "../lib/attachments";
++import { registerImported } from "../lib/sync/registerImported";
+ import { isNoteExt, isOpenable } from "../lib/formats";
+ import { iconKeyForPath, type TreeIconKey } from "../lib/treeIcons";
+ import { toast } from "../lib/toast";
+@@ -823,31 +824,6 @@
+   async function refreshAll() {
+     await useStore.getState().refreshTree();
+     await useStore.getState().refreshTitles();
+-  }
+-
+-  /**
+-   * After an import, register the new notes on the server under their
+-   * LOCAL index doc_ids (via the same id the editor's bridge uses), so sync
+-   * doesn't fork a second identity for them. Without this an imported note lives
+-   * only on disk until the seed race, which the background feed could lose.
+-   * No-op when sync is off. Call after `refreshAll()` so the index has ids.
+-   */
+-  async function registerImported(summary: ipc.ImportSummary) {
+-    if (!useStore.getState().syncEnabled) return;
+-    const roots = summary.imported;
+-    const under = (p: string) =>
+-      roots.some((r) => p === r || p.startsWith(`${r}/`));
+-    for (const t of useStore.getState().titles) {
+-      // The whole CRDT note family (`formats.ts NOTE_EXTS`), not just `.md`:
+-      // `flattenTree` registers all seven, so an imported `.txt` left out here
+-      // would wait for the seed race to give it a server identity.
+-      if (!isNoteExt(t.path) || !under(t.path)) continue;
+-      try {
+-        await syncManager.registry.registerNote(t.path, t.title, t.id);
+-      } catch (e) {
+-        console.warn("[import] registerNote failed", t.path, e);
+-      }
+-    }
+   }
+ 
+   /**
+@@ -971,13 +947,13 @@
+           // note open). Same import the menu uses — files or whole folders.
+           const dest = pt ? dirAtClientPoint(pt.x, pt.y) : "";
+           try {
+-            const summary = await ipc.importPaths(
+-              dest,
+-              p.paths,
+-              useStore.getState().vault?.epoch,
+-            );
++            const epoch = useStore.getState().vault?.epoch;
++            if (epoch == null) return;
++            const summary = await ipc.importPaths(dest, p.paths, epoch);
++            if (useStore.getState().vault?.epoch !== epoch) return;
+             await refreshAll();
+-            await registerImported(summary);
++            registerImported(summary, epoch, useStore.getState(), syncManager);
++            if (useStore.getState().vault?.epoch !== epoch) return;
+             announceImport(summary);
+             // A single openable file dropped on the empty main area → open it.
+             if (
+@@ -1012,10 +988,12 @@
+       // `dir` came from the tree that was on screen when it opened.
+       const epoch = useStore.getState().vault?.epoch;
+       const sources = await ipc.pickFiles();
+-      if (!sources || sources.length === 0) return;
++      if (!sources || sources.length === 0 || epoch == null || useStore.getState().vault?.epoch !== epoch) return;
+       const summary = await ipc.importPaths(dir, sources, epoch);
++      if (useStore.getState().vault?.epoch !== epoch) return;
+       await refreshAll();
+-      await registerImported(summary);
++      registerImported(summary, epoch, useStore.getState(), syncManager);
++      if (useStore.getState().vault?.epoch !== epoch) return;
+       announceImport(summary);
+     } catch (e) {
+       console.error("import files failed", e);
+@@ -1030,10 +1008,12 @@
+     try {
+       const epoch = useStore.getState().vault?.epoch; // before the dialog
+       const src = await ipc.pickFolder();
+-      if (!src) return;
++      if (!src || epoch == null || useStore.getState().vault?.epoch !== epoch) return;
+       const summary = await ipc.importPaths(dir, [src], epoch);
++      if (useStore.getState().vault?.epoch !== epoch) return;
+       await refreshAll();
+-      await registerImported(summary);
++      registerImported(summary, epoch, useStore.getState(), syncManager);
++      if (useStore.getState().vault?.epoch !== epoch) return;
+       announceImport(summary);
+     } catch (e) {
+       console.error("import folder failed", e);
+--- a/src/components/HodlHelp.tsx
++++ b/src/components/HodlHelp.tsx
+@@ -107,6 +107,7 @@
+     panel.showModal();
+     return ()=>panel.close();
+   },[]);
++  const updates=matches(query,"What’s new what's new changelog change log release notes updates fixes GitHub");
+   const starter=choices.some(c=>matches(query,"Getting Started",c.title,c.text,c.prompt));
+   const groups=topics.map(g=>({...g,items:g.items.filter(i=>matches(query,g.title,i.question,i.answer))})).filter(g=>g.items.length);
+   return createPortal(<dialog aria-label="HODLmind Help" ref={dialog} className="hm-help"
+@@ -122,7 +123,9 @@
+             <summary>{i.question}</summary><p>{i.answer}</p>
+           </details>)}
+         </section>)}
+-        {!starter&&!groups.length&&<p role="status">No topics found. Try “vault”, “AI” or “backup”.</p>}
++        {updates &&
++          <section><a href="https://door.hodlmind.org/updates" rel="noreferrer" style={{color:"var(--text-secondary)"}}>What’s new</a></section>}
++        {!starter&&!groups.length&&!updates&&<p role="status">No topics found. Try “vault”, “AI” or “backup”.</p>}
+       </div>
+     </div>
+   </dialog>,document.body);
+--- a/src/lib/sync/docSession.ts
++++ b/src/lib/sync/docSession.ts
+@@ -555,6 +555,8 @@
+   private onPending?: (pending: boolean) => void;
+   private onFlushed?: () => void;
+   private onRegistryChanged?: () => void;
++  private onVaultSettingsChanged?: () => void;
++  private settingsRefreshDue = false;
+   private onAclChangedListener?: () => void;
+   private onNotePathChanged?: (docId: string, from: string, to: string) => void;
+   private onAccessGranted?: (info: { count: number; paths: string[] }) => void;
+@@ -1446,6 +1448,10 @@
+     this.onRegistryChanged = cb;
+   }
+ 
++  setVaultSettingsListener(cb: (() => void) | undefined): void {
++    this.onVaultSettingsChanged = cb;
++  }
++
+   /**
+    * UI subscribes here to refresh its lock/share overlay when a teammate
+    * changes the vault's ACL (lock/unlock, grant/revoke). Kept separate from the
+@@ -1662,6 +1668,7 @@
+     // re-mint a token, and we pulled anyway" in #93.
+     console.info(`[sync] registry pull requested (${reason})`);
+     if (reason === "registry-frame") this.attachmentsOwedByFrame = true;
++    if (reason === "registry-frame" || reason === "channel-synced") this.settingsRefreshDue = true;
+     this.armRegistryPull(reason, opts?.fileChange === true);
+   }
+ 
+@@ -1805,6 +1812,11 @@
+           // `attachments/` blob has no registry row to change).
+           const framed = this.attachmentsOwedByFrame;
+           this.attachmentsOwedByFrame = false;
++          // A reconnect or teammate setting change need not move any files.
++          // A changed tree already asks the store to refresh the settings.
++          const settingsDue = this.settingsRefreshDue;
++          this.settingsRefreshDue = false;
++          if (!changed && settingsDue) this.onVaultSettingsChanged?.();
+           if (!changed && framed) this.attachments?.scheduleReconcile();
+           if (changed) {
+             this.onRegistryChanged?.();
+@@ -6729,6 +6741,7 @@
+     this.registryPullsInFlight = 0;
+     this.registryPullEndedAt = 0;
+     this.releasePullBrake();
++    this.settingsRefreshDue = false;
+     this.registryPullTrailing = false;
+     if (this.metaPullTimer) {
+       clearTimeout(this.metaPullTimer);
+--- /dev/null
++++ b/src/lib/sync/registerImported.ts
+@@ -0,0 +1,14 @@
++import type { ImportSummary } from "../ipc";
++import type { SyncManager } from "./docSession";
++
++// Let normal sync read the complete tree, register parents first and reuse the
++// local note ids. A drop must respect pending deletes, revocations and retries.
++export function registerImported(
++  summary: ImportSummary,
++  epoch: number,
++  state: { vault: { epoch: number } | null; syncEnabled: boolean },
++  manager: Pick<SyncManager, "handleRegistryChanged">,
++): void {
++  if (state.vault?.epoch !== epoch || !state.syncEnabled || !summary.imported.length) return;
++  manager.handleRegistryChanged("watcher", { fileChange: true });
++}
+--- a/src/lib/sync/registry.ts
++++ b/src/lib/sync/registry.ts
+@@ -5535,14 +5535,16 @@
+     relPath: string,
+     title: string | null,
+     docId?: string,
++    source?: "editor",
+   ): Promise<DocMapping | null> {
+-    return this.trackRegistration(this.registerNoteNow(relPath, title, docId));
++    return this.trackRegistration(this.registerNoteNow(relPath, title, docId, source));
+   }
+ 
+   private async registerNoteNow(
+     relPath: string,
+     title: string | null,
+     docId?: string,
++    source?: "editor",
+   ): Promise<DocMapping | null> {
+     if (this.stale()) return null;
+     const vaultId = this.serverVaultId;
+@@ -5558,7 +5560,15 @@
+       return null;
+     }
+     try {
+-      const folderId = this.folderByPath.get(parentDir(relPath)) ?? null;
++      const parent = parentDir(relPath);
++      const folderId = this.folderByPath.get(parent) ?? null;
++      // Opening a note can race a slow import. Let normal scoped sync resolve
++      // missing parents. Never send an unparented child or recreate a deleted folder.
++      if (source === "editor" && parent && (!folderId || this.isOwnDelete(parent) ||
++          this.isInsideDeadFolder(relPath) || this.isHeldRefusal(relPath))) {
++        this.host?.pullAfter?.(0);
++        return null;
++      }
+       // One-step create (`notes-with-state`): the same state the batch path
+       // sends, built by the same host hook. Null ⇒ register without state.
+       const seed = await this.eagerSeed(docId, relPath);
+--- a/src/store.ts
++++ b/src/store.ts
+@@ -581,6 +581,7 @@
+    * vault, which has no server row to hold it.
+    */
+   rootFrozen: boolean;
++  rootSettingsVaultId: string | null;
+ 
+   // ---- Billing (subscription) ----
+   /** Server billing capability; null until first probed. `enabled === false`
+@@ -1749,6 +1750,8 @@
+  *  work rather than racing it to bind a folder / enable sync. */
+ let orgSwitchGen = 0;
+ let rosterRequest = 0;
++let settingsRead = 0;
++let settingsWrite = 0;
+ let rosterStarted = 0;
+ /** A slower overlay response must not undo a newer permission refresh. */
+ let locksRefreshGen = 0;
+@@ -2034,6 +2037,7 @@
+     checkpointSchedule: null,
+     // A latch belongs to the vault it was read from; a local vault has none.
+     rootFrozen: false,
++    rootSettingsVaultId: null,
+     // Tabs are paths, and paths only mean something inside the vault that
+     // minted them — every vault leave/switch spreads this reset.
+     openNote: null,
+@@ -2402,7 +2406,11 @@
+     // re-arming the gate then would make a click wait for a prime that has
+     // already happened.
+     const switched = v?.path !== get().vault?.path;
+-    if (switched) armSyncGate();
++    if (switched) {
++      armSyncGate();
++      ++settingsRead;
++      ++settingsWrite;
++    }
+     // The last vault's "nothing shared with you" answer is not this one's.
+     if (switched) vaultVisibility.publish(null);
+     set({
+@@ -2414,7 +2422,7 @@
+       itemColors: readItemColors(v?.path),
+       itemOrder: readItemOrder(v?.path),
+       folderSorts: readFolderSorts(v?.path),
+-      ...(switched ? { openFolderIsSynced: null } : {}),
++      ...(switched ? { openFolderIsSynced: null, rootFrozen: false, rootSettingsVaultId: null } : {}),
+     });
+     // Answer "does THIS folder sync?" for the open gate (see `probeFolderSync`).
+     if (switched && v) probeFolderSync(get, set, v.path);
+@@ -2772,7 +2780,7 @@
+         try {
+           // Pass the local index doc_id so the server adopts the SAME id — the
+           // editor's bridge and the sync provider must key the note identically.
+-          await syncManager.registry.registerNote(path, title, meta?.id);
++          await syncManager.registry.registerNote(path, title, meta?.id, "editor");
+         } catch (e) {
+           console.warn("[sync] registerNote failed", e);
+           if (!stillOpening()) return;
+@@ -3279,6 +3287,7 @@
+     });
+     // A teammate's folder/note change has been pulled into the registry — reflect
+     // it in the sidebar tree + title index live.
++    syncManager.setVaultSettingsListener(() => void get().refreshVaultSettings());
+     syncManager.setRegistryListener(() => {
+       void get().refreshTree();
+       void get().refreshTitles();
+@@ -5250,32 +5259,57 @@
+   // ---- Vault settings ----
+ 
+   refreshVaultSettings: async () => {
++    const id = ++settingsRead;
+     const vaultId = syncManager.registry.vaultId;
+-    if (!vaultId || !get().syncEnabled) {
+-      set({ rootFrozen: false });
++    if (!get().syncEnabled) {
++      set({ rootFrozen: false, rootSettingsVaultId: null });
+       return;
+     }
++    // A failed read, reconnect or incomplete listing says nothing about the lock.
++    const scope = vaultScopes.current();
++    if (!vaultId || !scope || scope.serverVaultId !== vaultId ||
++        scope.vaultPath !== get().vault?.path || !sameVault(get, scope.vaultEpoch)) return;
++    const previous = get().rootSettingsVaultId;
++    if (previous && previous !== vaultId) set({ rootFrozen: false, rootSettingsVaultId: null });
+     const epoch = get().vault?.epoch;
+     try {
+       const vaults = await authManager.api.listVaults();
+-      // Same staleness guard as `refreshLocks`: a late answer must not describe
+-      // the vault we already left.
+-      if (!sameVault(get, epoch) || syncManager.registry.vaultId !== vaultId) return;
++      if (id !== settingsRead || !get().syncEnabled || !sameVault(get, epoch) || !scope.isCurrent() ||
++          scope.serverVaultId !== vaultId || syncManager.registry.vaultId !== vaultId) return;
+       const mine = vaults.find((v) => v.id === vaultId);
+-      set({ rootFrozen: mine ? vaultRootFrozen(mine) : false });
++      if (mine && typeof (mine.rootFrozen ?? mine.root_frozen) === "boolean") {
++        set({ rootFrozen: vaultRootFrozen(mine), rootSettingsVaultId: vaultId });
++      }
+     } catch {
+-      // An older server has no such field; the safe reading is "not frozen".
+-      if (sameVault(get, epoch)) set({ rootFrozen: false });
++      // Keep the last confirmed value until the next successful refresh.
+     }
+   },
+ 
+   setRootFrozen: async (frozen) => {
+     const vaultId = syncManager.registry.vaultId;
+-    if (!vaultId) throw new Error("This vault isn't synced yet.");
+-    const { rootFrozen } = await authManager.api.updateVaultSettings(vaultId, {
+-      rootFrozen: frozen,
+-    });
+-    set({ rootFrozen });
++    const scope = vaultScopes.current();
++    if (!vaultId || !get().syncEnabled || !scope || scope.serverVaultId !== vaultId ||
++        scope.vaultPath !== get().vault?.path || !sameVault(get, scope.vaultEpoch)) {
++      throw new Error("This vault isn't synced yet.");
++    }
++    const epoch = get().vault?.epoch;
++    const id = ++settingsWrite;
++    ++settingsRead; // A listing that started before this write cannot settle it.
++    const stillCurrent = () => id === settingsWrite && get().syncEnabled && sameVault(get, epoch) &&
++      scope.isCurrent() && scope.serverVaultId === vaultId && syncManager.registry.vaultId === vaultId;
++    let rootFrozen: boolean;
++    try {
++      ({ rootFrozen } = await authManager.api.updateVaultSettings(vaultId, { rootFrozen: frozen }));
++    } catch (error) {
++      // A missing response can follow a committed change. Read once without repeating the write.
++      if (stillCurrent()) await get().refreshVaultSettings();
++      throw error;
++    }
++    if (!stillCurrent()) return;
++    // A delayed acknowledgement can predate another device's change.
++    // Show a confirmed lock immediately, but only a fresh listing may clear it.
++    if (rootFrozen === true) set({ rootFrozen: true, rootSettingsVaultId: vaultId });
++    await get().refreshVaultSettings();
+   },
+ 
+   // ---- Locks ----
+--- a/src-tauri/tauri.hodlmind.conf.json
++++ b/src-tauri/tauri.hodlmind.conf.json
+@@ -45,5 +45,5 @@
+       }
+     }
+   },
+-  "version": "0.1.113-hm.116"
++  "version": "0.1.113-hm.117"
+ }
+--- a/src/__tests__/bootStore.test.ts
++++ b/src/__tests__/bootStore.test.ts
+@@ -77,6 +77,7 @@
+   setSessionRejectedListener: vi.fn(),
+   setActivityListeners: vi.fn(),
+   setRegistryListener: vi.fn(),
++  setVaultSettingsListener: vi.fn(),
+   setAclListener: vi.fn(),
+   setInboundListeners: vi.fn(),
+   setMemberJoinedListener: vi.fn(),
+@@ -454,3 +455,39 @@
+     expect(turnOn).toHaveBeenCalledTimes(1);
+   });
+ });
++import {vaultScopes as settingScopes} from "../lib/sync/vaultScope";
++it("setVault event cannot carry a frozen root into B on failed listing", async()=>{
++ sync.registry.vaultId="v1";
++ settingScopes.begin({orgId:"team",vaultPath:"/vaults/a",vaultEpoch:1}).serverVaultId="v1";
++ useStore.setState({session:session(),vault:vault(),syncEnabled:true,rootFrozen:true});
++ api.listVaults.mockRejectedValueOnce(new Error("offline A"));
++ await useStore.getState().refreshVaultSettings();
++ expect(useStore.getState().rootFrozen).toBe(true);
++ sync.registry.vaultId="v2";
++ useStore.getState().setVault({path:"/vaults/b",name:"b",epoch:2} as VaultInfo);
++ settingScopes.current()!.serverVaultId="v2";
++ api.listVaults.mockRejectedValueOnce(new Error("offline B"));
++ await useStore.getState().refreshVaultSettings();
++ expect(api.listVaults).toHaveBeenCalledTimes(2);
++ expect(useStore.getState().vault?.name).toBe("b");
++ expect(useStore.getState().rootFrozen).toBe(false);
++});
++it("a duplicate vault open preserves the last confirmed restriction",async()=>{
++ sync.registry.vaultId="v1";
++ settingScopes.begin({orgId:"team",vaultPath:"/vaults/a",vaultEpoch:1}).serverVaultId="v1";
++ useStore.setState({session:session(),vault:vault(),syncEnabled:true,rootFrozen:true});
++ useStore.getState().setVault(vault());
++ api.listVaults.mockRejectedValueOnce(new Error("offline"));
++ await useStore.getState().refreshVaultSettings();
++ expect(useStore.getState().rootFrozen).toBe(true);
++});
++it("blocks stale registry reads and writes before the new folder binds",async()=>{
++ sync.registry.vaultId="v1";
++ settingScopes.begin({orgId:"team",vaultPath:"/vaults/a",vaultEpoch:1}).serverVaultId="v1";
++ useStore.setState({session:session(),vault:vault(),syncEnabled:true,rootFrozen:true});
++ useStore.getState().setVault({path:"/vaults/b",name:"b",epoch:2} as VaultInfo);
++ await useStore.getState().refreshVaultSettings();
++ expect(api.listVaults).not.toHaveBeenCalled();
++ expect(useStore.getState().rootFrozen).toBe(false);
++ await expect(useStore.getState().setRootFrozen(true)).rejects.toThrow("isn't synced");
++});
+--- /dev/null
++++ b/src/__tests__/rootRestriction.test.ts
+@@ -0,0 +1,207 @@
++import {beforeEach,it,expect,vi} from "vitest";
++const {api,registry,createNote}=vi.hoisted(()=>({
++ api:{listVaults:vi.fn(),updateVaultSettings:vi.fn()},
++ registry:{vaultId:"team"},createNote:vi.fn()
++}));
++vi.mock("../lib/auth/authManager",()=>({authManager:{api,getServerUrl:()=>"https://test.invalid"},api}));
++vi.mock("../lib/sync/docSession",()=>({syncManager:{registry}}));
++vi.mock("../lib/bridge",()=>({bridgeManager:{}}));
++vi.mock("../lib/ipc",()=>({createNote}));
++vi.mock("../lib/toast",()=>({toast:vi.fn(),dismissToast:vi.fn()}));
++import {useStore} from "../store";
++import {vaultScopes} from "../lib/sync/vaultScope";
++const bind=(id:string)=>{vaultScopes.begin({orgId:"a",vaultPath:"/team",vaultEpoch:1}).serverVaultId=id};
++const state=useStore.getState;
++const read=()=>state().refreshVaultSettings();
++const listing=(rootFrozen:boolean)=>[{id:"team",rootFrozen}];
++beforeEach(()=>{
++ vi.resetAllMocks();
++ registry.vaultId="team"; bind("team");
++ useStore.setState({vault:{epoch:1,name:"team",path:"/team"},syncEnabled:true,rootFrozen:true,rootSettingsVaultId:"team"});
++});
++it("blocks a new root note after an offline refresh",async()=>{
++ api.listVaults.mockRejectedValueOnce(new Error("offline"));
++ await read();
++ createNote.mockRejectedValueOnce(new Error("reached disk"));
++ await expect(state().createNoteAt("","demo")).resolves.toBeNull();
++ expect(createNote).not.toHaveBeenCalled();
++});
++it("a partial list cannot unlock the root",async()=>{
++ api.listVaults.mockResolvedValueOnce([{id:"other",rootFrozen:false}]);
++ await read(); expect(state().rootFrozen).toBe(true);
++});
++it("honors a confirmed unlock and a snake-case lock",async()=>{
++ api.listVaults.mockResolvedValueOnce(listing(false)).mockResolvedValueOnce([{id:"team",root_frozen:true}]);
++ await read(); expect(state().rootFrozen).toBe(false);
++ await read(); expect(state().rootFrozen).toBe(true);
++});
++it("a late read cannot undo a newer read",async()=>{
++ let finish!:(x:unknown)=>void;
++ api.listVaults.mockReturnValueOnce(new Promise(r=>finish=r)).mockResolvedValueOnce(listing(true));
++ const old=read(); await read(); finish(listing(false)); await old;
++ expect(state().rootFrozen).toBe(true);
++});
++it("a late read cannot undo an owner's change",async()=>{
++ let finish!:(x:unknown)=>void;
++ api.listVaults.mockReturnValueOnce(new Promise(r=>finish=r));
++ const old=read(); api.updateVaultSettings.mockResolvedValueOnce({rootFrozen:true});
++ await state().setRootFrozen(true); finish(listing(false)); await old;
++ expect(state().rootFrozen).toBe(true);
++});
++it("a late write cannot change another vault",async()=>{
++ let finish!:(x:unknown)=>void;
++ api.updateVaultSettings.mockReturnValueOnce(new Promise(r=>finish=r));
++ const old=state().setRootFrozen(false); registry.vaultId="other";
++ finish({rootFrozen:false}); await old; expect(state().rootFrozen).toBe(true);
++});
++it("keeps subfolder creation available",async()=>{
++ createNote.mockRejectedValueOnce(new Error("reached disk"));
++ await expect(state().createNoteAt("reports","draft")).rejects.toThrow("reached disk");
++});
++it("unsynced local vault starts clear",async()=>{
++ useStore.setState({syncEnabled:false}); await read();
++ expect(state().rootFrozen).toBe(false); expect(api.listVaults).not.toHaveBeenCalled();
++});
++it("a blank server response cannot clear a known restriction",async()=>{
++ api.listVaults.mockResolvedValueOnce([{id:"team"}]);
++ await read(); expect(state().rootFrozen).toBe(true);
++});
++it("a delayed response from the previous session cannot affect a reopened vault",async()=>{
++ let finish!:(x:unknown)=>void;
++ api.listVaults.mockReturnValueOnce(new Promise(r=>finish=r));
++ const old=read(); useStore.setState({vault:{epoch:2,name:"team",path:"/team"}});
++ finish(listing(false)); await old;
++ expect(state().rootFrozen).toBe(true);
++});
++it("after reconnect a second client learns a remote lock and unlock",async()=>{
++ let remote=false, online=true;
++ api.listVaults.mockImplementation(async()=>{if(!online)throw Error("offline");return listing(remote)});
++ await read(); expect(state().rootFrozen).toBe(false);
++ online=false; remote=true; await read();
++ online=true; await read(); expect(state().rootFrozen).toBe(true);
++ online=false; remote=false; await read(); expect(state().rootFrozen).toBe(true);
++ online=true; await read(); expect(state().rootFrozen).toBe(false);
++});
++it("two independent stores pick up both changes with no file edits",async()=>{
++ vi.resetModules();
++ const {useStore:peer}=await import("../store");
++ expect(peer).not.toBe(useStore);
++ const other=(await import("../lib/sync/vaultScope")).vaultScopes;
++ other.begin({orgId:"a",vaultPath:"/peer",vaultEpoch:5}).serverVaultId="team";
++ peer.setState({vault:{epoch:5,name:"team",path:"/peer"},syncEnabled:true,rootFrozen:false});
++ let remote=false,offline=false;
++ api.updateVaultSettings.mockImplementation(async(_,v)=>{remote=v.rootFrozen;return v});
++ api.listVaults.mockImplementation(async()=>{if(offline)throw Error("offline");return listing(remote)});
++ await state().setRootFrozen(true);
++ expect(peer.getState().rootFrozen).toBe(false);
++ await peer.getState().refreshVaultSettings();
++ expect(peer.getState().rootFrozen).toBe(true);
++ offline=true;
++ await state().setRootFrozen(false);
++ await peer.getState().refreshVaultSettings();
++ expect(peer.getState().rootFrozen).toBe(true);
++ offline=false;
++ await peer.getState().refreshVaultSettings();
++ expect(peer.getState().rootFrozen).toBe(false);
++});
++it("a delayed first device unlock response cannot undo a newer second device lock",async()=>{
++ let reply!:(x:unknown)=>void;
++ api.updateVaultSettings.mockReturnValueOnce(new Promise(r=>reply=r));
++ const first=state().setRootFrozen(false);
++ // Server committed the first change. While its response is in flight the
++ // second client re-locks the vault. The list already reflects that change.
++ api.listVaults.mockResolvedValue(listing(true));
++ await read();
++ reply({rootFrozen:false}); await first;
++ await Promise.resolve();
++ expect(state().rootFrozen).toBe(true);
++});
++it("uses a fresh listing after a read that ran while the lock was being saved",async()=>{
++ let finish!:(x:unknown)=>void;
++ api.updateVaultSettings.mockReturnValueOnce(new Promise(r=>finish=r));
++ api.listVaults.mockResolvedValueOnce(listing(false)).mockResolvedValueOnce(listing(true));
++ const write=state().setRootFrozen(true);
++ await read(); finish({rootFrozen:true}); await write;
++ expect(api.listVaults).toHaveBeenCalledTimes(2);
++ expect(state().rootFrozen).toBe(true);
++});
++it("does not trust the older unlock when the verifying read fails",async()=>{
++ let finish!:(x:unknown)=>void;
++ api.updateVaultSettings.mockReturnValueOnce(new Promise(r=>finish=r));
++ api.listVaults.mockResolvedValueOnce(listing(true)).mockRejectedValueOnce(new Error("offline"));
++ const write=state().setRootFrozen(false);
++ await read(); finish({rootFrozen:false}); await write;
++ expect(api.listVaults).toHaveBeenCalledTimes(2);
++ expect(state().rootFrozen).toBe(true);
++});
++it("a late lock response cannot override a newer remote unlock",async()=>{
++ let finish!:(x:unknown)=>void;
++ api.updateVaultSettings.mockReturnValueOnce(new Promise(r=>finish=r));
++ api.listVaults.mockResolvedValue(listing(false));
++ const write=state().setRootFrozen(true);
++ await read(); finish({rootFrozen:true}); await write;
++ expect(state().rootFrozen).toBe(false);
++});
++it("clears the old lock on a different server vault at the same path",async()=>{
++ api.listVaults.mockResolvedValueOnce(listing(true)).mockRejectedValueOnce(new Error("offline"));
++ await read(); registry.vaultId="other"; bind("other"); await read();
++ expect(state().rootFrozen).toBe(false);
++});
++it("verifies a delayed unlock even if the other-device lock was read from an earlier request",async()=>{
++ let finishRead!:(v:unknown)=>void,finishWrite!:(v:unknown)=>void;
++ api.listVaults.mockReturnValueOnce(new Promise(r=>finishRead=r)).mockResolvedValue(listing(true));
++ api.updateVaultSettings.mockReturnValueOnce(new Promise(r=>finishWrite=r));
++ const before=read();
++ const unlock=state().setRootFrozen(false);
++ finishRead(listing(true)); await before;
++ finishWrite({rootFrozen:false}); await unlock;
++ expect(state().rootFrozen).toBe(true);
++ expect(api.listVaults).toHaveBeenCalledTimes(2);
++});
++it("an unlock must be verified even when the other-device frame was missed",async()=>{
++ api.updateVaultSettings.mockResolvedValueOnce({rootFrozen:false});
++ api.listVaults.mockRejectedValueOnce(new Error("disconnected")).mockResolvedValueOnce(listing(false));
++ await state().setRootFrozen(false);
++ expect(state().rootFrozen).toBe(true);
++ await read();
++ expect(state().rootFrozen).toBe(false);
++});
++it("an uncontested unlock is applied when the listing confirms it",async()=>{
++ api.updateVaultSettings.mockResolvedValueOnce({rootFrozen:false});
++ api.listVaults.mockResolvedValueOnce(listing(false));
++ await state().setRootFrozen(false);
++ expect(state().rootFrozen).toBe(false);
++ expect(api.listVaults).toHaveBeenCalledOnce();
++});
++it("rechecks a committed lock if the reply is lost, while preserving the error",async()=>{
++ useStore.setState({rootFrozen:false});
++ api.updateVaultSettings.mockRejectedValueOnce(new Error("reply lost"));
++ api.listVaults.mockResolvedValueOnce(listing(true));
++ await expect(state().setRootFrozen(true)).rejects.toThrow("reply lost");
++ expect(state().rootFrozen).toBe(true);
++ expect(api.listVaults).toHaveBeenCalledOnce();
++});
++it("a failed write from the previous vault cannot refresh this one",async()=>{
++ let fail!:(e:unknown)=>void;
++ api.updateVaultSettings.mockReturnValueOnce(new Promise((_,r)=>fail=r));
++ const pending=state().setRootFrozen(true);
++ registry.vaultId="other";bind("other");fail(new Error("lost"));
++ await expect(pending).rejects.toThrow("lost");
++ expect(api.listVaults).not.toHaveBeenCalled();
++});
++it("a lost reply and failed read preserve the known restriction",async()=>{
++ api.updateVaultSettings.mockRejectedValueOnce(new Error("lost"));
++ api.listVaults.mockRejectedValueOnce(new Error("offline"));
++ await expect(state().setRootFrozen(false)).rejects.toThrow("lost");
++ expect(state().rootFrozen).toBe(true);
++ expect(api.listVaults).toHaveBeenCalledOnce();
++});
++it("a change committed after a lost response is visible on the next refresh",async()=>{
++ useStore.setState({rootFrozen:false});
++ api.updateVaultSettings.mockRejectedValueOnce(new Error("lost"));
++ api.listVaults.mockResolvedValueOnce(listing(false)).mockResolvedValueOnce(listing(true));
++ await expect(state().setRootFrozen(true)).rejects.toThrow("lost");
++ expect(state().rootFrozen).toBe(false);
++ await read();
++ expect(state().rootFrozen).toBe(true);
++});
+--- a/src/lib/linkGuard.test.ts
++++ b/src/lib/linkGuard.test.ts
+@@ -103,3 +103,25 @@
+     expect(submit(dialog)).toBe(false);
+   });
+ });
++
++it.each(["AccountMenu", "AccountSettings", "HodlHelp"])(
++  "keeps an unsaved editor in place when opening What's new from %s",
++  async (component) => {
++    const { readFileSync } = await import("node:fs");
++    const source = readFileSync("src/components/" + component + ".tsx", "utf8");
++    const url = "https://door.hodlmind.org/updates";
++    expect(source.split('href="' + url + '"')).toHaveLength(2);
++    const editor = html('<textarea>unsaved draft</textarea><a href="' + url + '">What’s new</a>');
++    const link = editor.querySelector("a")!;
++    const before = window.location.href;
++    for (const detail of [0, 1]) {
++      const event = new MouseEvent("click", { bubbles: true, cancelable: true, detail });
++      link.dispatchEvent(event);
++      expect(event.defaultPrevented).toBe(true);
++      expect(open).toHaveBeenCalledWith(url);
++      expect(window.location.href).toBe(before);
++      expect(editor.querySelector("textarea")!.value).toBe("unsaved draft");
++    }
++    expect(open).toHaveBeenCalledTimes(2);
++  },
++);
+--- a/src/lib/sync/__tests__/docSessionVaultScope.test.ts
++++ b/src/lib/sync/__tests__/docSessionVaultScope.test.ts
+@@ -727,3 +727,22 @@
+     expect(sm.revocationAuthority()).toBe(false);
+   });
+ });
++
++describe("Vault setting signals without file changes",()=>{
++ it.each(["registry-frame","channel-synced","meta-frame"] as const)("refreshes only settings when appropriate on %s",async reason=>{
++  vi.useFakeTimers();
++  const sm=new SyncManager();
++  const settings=vi.fn(),tree=vi.fn();
++  await sm.enable(session(),{orgId:ORG_A,name:"a",path:"/vaults/a",epoch:1});
++  await sm.whenBulkSyncSettled();
++  sm.setRegistryListener(tree);
++  sm.setVaultSettingsListener?.(settings);
++  fakeRegistry.pull.mockResolvedValueOnce(false);
++  sm.handleRegistryChanged(reason);
++  await vi.advanceTimersByTimeAsync(1500);
++  expect(fakeRegistry.pull).toHaveBeenCalledOnce();
++  expect(tree).not.toHaveBeenCalled();
++  expect(settings).toHaveBeenCalledTimes(reason==="meta-frame"?0:1);
++  sm.disable();
++ });
++});
+--- /dev/null
++++ b/src/lib/sync/__tests__/nestedImport.test.ts
+@@ -0,0 +1,194 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++vi.mock("../../ipc", () => ({
++  getVaultConfig: vi.fn(async () => null),
++  setVaultConfig: vi.fn(async () => {}),
++  listTree: vi.fn(async () => ({ id: "root", name: "", path: "", isDir: true, children: [], childrenLoaded: true })),
++  listTags: vi.fn(async () => []),
++  listNoteTitles: vi.fn(async () => []),
++  writeNote: vi.fn(async () => {}),
++  writeNoteIfMissing: vi.fn(async () => true),
++  rebindNoteId: vi.fn(async () => true),
++  isVaultMismatch: () => false,
++}));
++vi.mock("../../vault/seed", () => ({ seedWelcomeContent: vi.fn(async () => {}) }));
++vi.mock("../../toast", () => ({ toast: vi.fn() }));
++
++import { ApiError, type ApiClient } from "../../api";
++import * as ipc from "../../ipc";
++import type { TreeNode } from "../../ipc";
++import {
++  VaultRegistry,
++} from "../registry";
++import { fullTree, reconcileWithTree } from "./helpers/reconcile";
++
++const ORG = "org-1";
++
++function tree(paths: string[]): TreeNode {
++  const root: TreeNode = { id: "root", name: "", path: "", isDir: true, children: [] };
++  const byPath = new Map<string, TreeNode>([["", root]]);
++  const ensure = (p: string): TreeNode => {
++    const hit = byPath.get(p);
++    if (hit) return hit;
++    const i = p.lastIndexOf("/");
++    const parent = ensure(i === -1 ? "" : p.slice(0, i));
++    const n: TreeNode = { id: p, name: p.slice(i + 1), path: p, isDir: true, children: [] };
++    parent.children!.push(n);
++    byPath.set(p, n);
++    return n;
++  };
++  for (const f of paths) {
++    const i = f.lastIndexOf("/");
++    ensure(i === -1 ? "" : f.slice(0, i)).children!.push({ id: f, name: f, path: f, isDir: false });
++  }
++  return root;
++}
++
++/** A server where `Reports/` is already registered but this user may not add to it. */
++function fakeApi() {
++  const notes: Array<{ id: string; rel_path: string }> = [];
++  const folders = [{ id: "f-reports", path: "Reports" }];
++  let writable = false;
++  /** Set to refuse `Odd/` notes with this (non-access) code. */
++  let oddCode: string | null = null;
++  const api = {
++    listVaults: vi.fn(async () => [{ id: "v1", name: "v", organization_id: ORG }]),
++    createVault: vi.fn(),
++    listFolders: vi.fn(async () => folders),
++    listFolderRegistry: vi.fn(async () => ({ folders, tombstones: [] })),
++    createFolder: vi.fn(async (input: { path: string }) => {
++      if (!writable && input.path.startsWith("Reports/")) {
++        throw new ApiError(403, "Forbidden", { code: "no_write_access" });
++      }
++      const row = { id: `folder-${input.path}`, path: input.path };
++      folders.push(row);
++      return row;
++    }),
++    listNotes: vi.fn(async () => notes),
++    listNoteRegistry: vi.fn(async () => ({ notes, tombstones: [] })),
++    listNoteRegistryPaged: vi.fn(async () => ({ notes, tombstones: [] })),
++    createNote: vi.fn(async (input: { relPath: string; docId?: string }) => {
++      if (oddCode && input.relPath.startsWith("Odd/")) {
++        throw new ApiError(400, "Bad Request", { code: oddCode });
++      }
++      if (!writable && input.relPath.startsWith("Reports/")) {
++        throw new ApiError(403, "Forbidden", { code: "no_write_access" });
++      }
++      const row = { id: input.docId ?? `note-${input.relPath}`, rel_path: input.relPath };
++      notes.push(row);
++      return row;
++    }),
++    updateFolder: vi.fn(async () => ({})),
++    grant: () => {
++      writable = true;
++    },
++    refuseOdd: (code: string | null) => {
++      oddCode = code;
++    },
++  };
++  return api;
++}
++
++beforeEach(() => {
++  vi.mocked(ipc.getVaultConfig).mockResolvedValue(null);
++});
++
++afterEach(() => {
++  vi.useRealTimers();
++});
++
++async function setup(paths: string[], oddCode: string | null = null) {
++  const api = fakeApi();
++  api.refuseOdd(oddCode);
++  const reg = new VaultRegistry(api as unknown as ApiClient);
++  vi.mocked(ipc.listTree).mockResolvedValue(fullTree(tree(paths)));
++  await reconcileWithTree(reg, { organizationId: ORG, vaultName: "v" }, tree(paths));
++  return { api, reg };
++}
++
++
++import {registerImported} from "../registerImported";
++async function replay(reg:VaultRegistry,  root:string, current=1, enabled=true) {
++  let pull:Promise<boolean>|undefined;
++  const syncManager={registry:reg,handleRegistryChanged:(reason:string,opts?:{fileChange?:boolean})=>{
++    expect(reason).toBe("watcher");
++    expect(opts?.fileChange).toBe(true);
++    pull=reg.pull();
++  }};
++  const summary={imported:[root],files:1,skipped:0};
++  registerImported(summary,1,{vault:{epoch:current},syncEnabled:enabled},syncManager);
++  await pull;
++}
++
++async function prepare(path="Books/Green/a.md") {
++ const {api,reg}=await setup([]);
++ vi.mocked(ipc.listTree).mockResolvedValue(fullTree(tree([path])));
++ vi.mocked(ipc.listNoteTitles).mockResolvedValue([{id:"local-id",title:"Example",path}] as never);
++ return {api,reg,path};
++}
++describe("FileTree import using two isolated registries",()=>{
++ it("waits for slow parents and the second registry finds the same id without editing",async()=>{
++   const {api,reg,path}=await prepare();
++   let release!:()=>void;
++   const wait=new Promise<void>(r=>{release=r});
++   const folders=await api.listFolders();
++   api.createFolder.mockImplementationOnce(async({path})=>{
++      await wait;
++      const row={id:"books",path};folders.push(row);return row;
++   });
++   const done=replay(reg,"Books");
++   await vi.waitFor(()=>expect(api.createFolder).toHaveBeenCalledTimes(1),{timeout:600});
++   expect(await reg.registerNote(path,"Example","local-id","editor")).toBeNull();
++   expect(api.createNote).not.toHaveBeenCalled();
++   release();await done;
++   expect(api.createFolder).toHaveBeenNthCalledWith(2,expect.objectContaining({parentId:"books",path:"Books/Green"}));
++   expect(api.createNote).toHaveBeenCalledWith(expect.objectContaining({folderId:"folder-Books/Green",docId:"local-id"}));
++   const peer=new VaultRegistry(api as unknown as ApiClient);
++   vi.mocked(ipc.listNoteTitles).mockResolvedValue([]);
++   await reconcileWithTree(peer,{organizationId:ORG,vaultName:"v"},tree([]));
++   expect(peer.getMapping(path)?.docId).toBe("local-id");
++   expect(api.createNote).toHaveBeenCalledTimes(1);
++ });
++ it("never sends the child of a refused folder",async()=>{
++  const {api,reg,path}=await prepare("Reports/Closed/a.md");
++  await replay(reg,"Reports/Closed");
++  expect(await reg.registerNote(path,"Example","local-id","editor")).toBeNull();
++  expect(reg.isHeldRefusal(path)).toBe(true);
++  expect(api.createNote).not.toHaveBeenCalled();
++ });
++ it("does not recreate a just-deleted folder or send a child",async()=>{
++  const {api,reg}=await prepare();
++  reg.markOwnDeletes(["Books"]);
++  expect(await reg.registerNote("Books/Green/a.md","Example","local-id","editor")).toBeNull();
++  await replay(reg,"Books");
++  expect(api.createFolder).not.toHaveBeenCalled();
++  expect(api.createNote).not.toHaveBeenCalled();
++ });
++ it("does not push old imports after switching vaults",async()=>{
++  const {api,reg}=await prepare();
++  await replay(reg,"Books",2);
++  expect(api.createNote).not.toHaveBeenCalled();
++  expect(api.createFolder).not.toHaveBeenCalled();
++ });
++ it("keeps sync off",async()=>{
++  const {api,reg}=await prepare();
++  await replay(reg,"Books",1,false);
++  expect(api.createNote).not.toHaveBeenCalled();
++  expect(api.createFolder).not.toHaveBeenCalled();
++ });
++ it("retains a loose note's local identity",async()=>{
++  const {api,reg,path}=await prepare("single.md");
++  await replay(reg,path);
++  expect(api.createNote).toHaveBeenCalledWith(expect.objectContaining({docId:"local-id",folderId:null}));
++ });
++});
++
++it("an editor cannot register a new child during a pending delete even with the parent id cached", async () => {
++ const {api,reg}=await setup([]);
++ await reg.registerFolder("Books","Books");
++ await reg.registerFolder("Books/Green","Green");
++ expect(reg.getFolderId("Books/Green")).toBe("folder-Books/Green");
++ reg.markOwnDeletes(["Books"]);
++ expect(await reg.registerNote("Books/Green/fresh.md","Fresh","local-new","editor")).toBeNull();
++ expect(api.createNote).not.toHaveBeenCalled();
++});
